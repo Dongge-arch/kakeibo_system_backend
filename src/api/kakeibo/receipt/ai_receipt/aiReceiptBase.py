@@ -3,6 +3,8 @@
 # Copyright (c) 2026 Home Kakeibo System Contributors
 
 import json
+import base64
+import os
 import uuid
 
 from src.api.kakeibo.receipt.ai_receipt.receiptAnalyzer import GeminiReceiptAnalyzer
@@ -98,6 +100,28 @@ class AiReceiptBase(BaseRestApi):
         }
 
         try:
+            legacy_image_id = None
+            if image_base64 and os.environ.get("AI_RECEIPT_IMAGE_BUCKET"):
+                # 2026-12-01 Codex: 旧クライアントから受け取った画像も解析前に非公開で保存する。
+                import boto3
+                from src.api.kakeibo.receipt.ai_receipt.receiptBatch import MAX_BYTES, verified_image
+
+                try:
+                    raw = base64.b64decode(image_base64, validate=True)
+                    if not raw or len(raw) > MAX_BYTES:
+                        raise ValueError("Invalid image size")
+                    verified_image(raw, payload["imageMimeType"])
+                except (ValueError, OSError):
+                    return response(400, {"errorMessage": "有効なレシート画像を選択してください。"})
+                legacy_image_id = uuid.uuid4().hex
+                try:
+                    boto3.client("s3").put_object(
+                        Bucket=os.environ["AI_RECEIPT_IMAGE_BUCKET"], Key=f"legacy/{legacy_image_id}",
+                        Body=raw, ContentType=payload["imageMimeType"],
+                    )
+                except Exception as error:
+                    self.logger.warning("Legacy receipt image storage failed (%s)", type(error).__name__)
+                    return response(503, {"errorMessage": "原画像を保存できないため、解析を開始しませんでした。"})
             if self.analyzer is None:
                 self.analyzer = GeminiReceiptAnalyzer(
                     api_key=self.gemini_api_key,
@@ -120,6 +144,7 @@ class AiReceiptBase(BaseRestApi):
                     image_base64=image_base64,
                     image_mime_type=payload["imageMimeType"],
                     ai_output=response_body,
+                    **({"analysis_id": legacy_image_id} if legacy_image_id else {}),
                 )
                 response_body["analysisId"] = analysis_id
                 response_body["usageSummary"] = self.usage_summary(user_id)
@@ -242,7 +267,7 @@ class AiReceiptBase(BaseRestApi):
         )
         return ai_output
 
-    def create_history(self, user_id, image_base64, image_mime_type, ai_output):
+    def create_history(self, user_id, image_base64, image_mime_type, ai_output, analysis_id=None):
         """
         AI解析結果と送信画像を ai_receipt_analysis に保存する。
 
@@ -256,7 +281,7 @@ class AiReceiptBase(BaseRestApi):
             Any: 処理結果。
         """
         self.ensure_ai_schema()
-        analysis_id = uuid.uuid4().hex
+        analysis_id = analysis_id or uuid.uuid4().hex
         receipt = self.normalize_receipt(ai_output)
         ymd, hms = now_ymd_hms()
         self.database.insert(

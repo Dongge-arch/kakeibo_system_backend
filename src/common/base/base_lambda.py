@@ -39,6 +39,7 @@ class BaseLambda(Base, ABC):
         database_readonly=False,
         db_path: Optional[str] = None,
         db_schema: str = "kakeibo",
+        database=None,
     ):
         """
         クラスを初期化する。
@@ -61,7 +62,7 @@ class BaseLambda(Base, ABC):
             self.config = {}
             self._initialized = True
 
-        self.database = create_database(db_path=db_path, schema=db_schema)
+        self.database = database if database is not None else create_database(db_path=db_path, schema=db_schema)
 
     def get_request_system(self) -> dict:
         """

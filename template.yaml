@@ -105,6 +105,67 @@ Globals:
       - !Ref HomeKakeiboLayerArn
 
 Resources:
+  AiReceiptImageBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: [!Ref FrontendCorsOrigin]
+            AllowedMethods: [POST, GET]
+            AllowedHeaders: ['*']
+      LifecycleConfiguration:
+        Rules:
+          - Id: ClearUnconfirmedUploads
+            Prefix: incoming/
+            Status: Enabled
+            ExpirationInDays: 2
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 2
+          - Id: ClearUploadDeleteMarkers
+            Prefix: incoming/
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+  AiReceiptImageBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AiReceiptImageBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt AiReceiptImageBucket.Arn, !Sub '${AiReceiptImageBucket.Arn}/*']
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+  AiReceiptQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 540
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AiReceiptDeadLetterQueue.Arn
+        maxReceiveCount: 3
+  AiReceiptDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 1209600
+
   AutoInputScheduledFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -781,10 +842,24 @@ Resources:
       FunctionName: home-kakeibo-ai-receipt-analyze
       Handler: lambda_handler.lambda_handler
       CodeUri: dist_lambda/function/ai_receipt_analyze
+      Timeout: 90
+      MemorySize: 1024
+      Environment:
+        Variables:
+          AI_RECEIPT_IMAGE_BUCKET: !Ref AiReceiptImageBucket
+          AI_RECEIPT_QUEUE_URL: !Ref AiReceiptQueue
       LoggingConfig:
         LogFormat: JSON
         LogGroup: !Ref AiReceiptAnalyzeLogGroup
       Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+              Resource: !Sub '${AiReceiptImageBucket.Arn}/*'
+            - Effect: Allow
+              Action: sqs:SendMessage
+              Resource: !GetAtt AiReceiptQueue.Arn
         - !If
           - HasSupplierLogoBucket
           - Version: "2012-10-17"
@@ -801,6 +876,16 @@ Resources:
           Properties:
             Path: /ai/receipt/analyze
             Method: POST
+        BatchApi:
+          Type: HttpApi
+          Properties:
+            Path: /ai/receipt/v2/{proxy+}
+            Method: ANY
+        BatchWorker:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt AiReceiptQueue.Arn
+            BatchSize: 1
   AiReceiptUsageFunction:
     Type: AWS::Serverless::Function
     Properties:

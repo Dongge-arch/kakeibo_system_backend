@@ -617,7 +617,7 @@ class GeminiReceiptAnalyzer:
             "thoughtsTokens": thoughts_tokens,
         }
 
-    def generate_content(self, parts: list[dict]) -> tuple[str, dict]:
+    def generate_content(self, parts: list[dict], generation_config=None) -> tuple[str, dict]:
         """
         Gemini REST API に parts を渡す。
 
@@ -635,6 +635,8 @@ class GeminiReceiptAnalyzer:
             f"{self.model}:generateContent?key={self.api_key}"
         )
         payload = {"contents": [{"parts": parts}]}
+        if generation_config:
+            payload["generationConfig"] = generation_config
 
         response = self.post_with_retry(url, payload)
         data = response.json()
@@ -808,7 +810,7 @@ class GeminiReceiptAnalyzer:
 
             item_name = str(item.get("itemName") or item.get("name") or "不明商品").strip()
             if is_non_item_detail(item_name):
-                log.info("Ignored non-item receipt detail: %s", item_name)
+                log.info("Ignored non-item receipt detail.")
                 continue
 
             total_price = to_int(
@@ -950,7 +952,7 @@ class GeminiReceiptAnalyzer:
             dict: 処理結果。
         """
         raw_text = clean_json_text(ai_text)
-        log.info("Gemini raw text cleaned: %s", raw_text[:1000])
+        log.info("Gemini receipt response length=%s", len(raw_text))
 
         if raw_text.strip().lower() == "no@#@#@#":
             return self.attach_usage({

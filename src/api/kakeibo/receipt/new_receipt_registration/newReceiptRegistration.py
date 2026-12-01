@@ -29,7 +29,7 @@ class NewReceiptRegistration(BaseRestApi):
     レシートヘッダ、明細、取引先マスタを登録するAPIクラス。
     """
 
-    def __init__(self ,db_path: Optional[str] = None):
+    def __init__(self ,db_path: Optional[str] = None, database=None):
         """
         レシート新規登録APIを初期化する。
 
@@ -40,7 +40,8 @@ class NewReceiptRegistration(BaseRestApi):
             None: 戻り値なし。
         """
         # 旧ローカル実行互換のための未使用引数を受け取る。
-        super().__init__(class_name=self.__class__.__name__,db_path = db_path or None)
+        # 2026-12-01 Codex: AI候補の確定と伝票を一つのDB接続で更新する。
+        super().__init__(class_name=self.__class__.__name__, db_path=db_path or None, database=database)
         self._validate_body_functions = {}
         self.logo_storage = SupplierLogoStorage()
 
@@ -90,10 +91,12 @@ class NewReceiptRegistration(BaseRestApi):
         # ボディ、ユーザーID、レシート情報を取得する。
         body = request_dict.get("body", {})
         user_id = self.require_user_id(request_dict)
-        receipt_info = body.get("receiptInfo", {})
+        return self.register_receipt(body.get("receiptInfo", {}), user_id)
 
+    def register_receipt(self, receipt_info, user_id):
+        """呼び出し元と同じトランザクション内でレシートを登録する。"""
         # ボディが存在しない場合はえラーを返す。
-        if not body or not receipt_info:
+        if not receipt_info:
             raise Error(status_code=510,
                         error_code="1000062",
                         message="リクエストのボディが空です。")
