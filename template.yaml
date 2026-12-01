@@ -876,11 +876,22 @@ Resources:
           Properties:
             Path: /ai/receipt/analyze
             Method: POST
-        BatchApi:
+        # 2026-12-02 Codex: OPTIONSを認証付きLambdaへ流さず、HTTP APIのCORS応答に委ねる。
+        BatchApiGet:
           Type: HttpApi
           Properties:
             Path: /ai/receipt/v2/{proxy+}
-            Method: ANY
+            Method: GET
+        BatchApiPost:
+          Type: HttpApi
+          Properties:
+            Path: /ai/receipt/v2/{proxy+}
+            Method: POST
+        BatchApiPut:
+          Type: HttpApi
+          Properties:
+            Path: /ai/receipt/v2/{proxy+}
+            Method: PUT
         BatchWorker:
           Type: SQS
           Properties:

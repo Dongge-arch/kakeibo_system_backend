@@ -5,10 +5,12 @@ import base64
 import io
 import json
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
+import yaml
 from PIL import Image
 
 from src.api.kakeibo.receipt.ai_receipt.receiptAnalyzer import GeminiReceiptAnalyzer
@@ -96,3 +98,16 @@ def test_saved_candidate_retry_returns_existing_receipt():
     result = api.change_candidate(batch, candidate, "a", {"revision": 1}, True)
     assert result["body"]["receiptId"] == "r1"
     assert api.database.select.call_count == 1
+
+
+def test_batch_routes_do_not_catch_cors_preflight():
+    # 2026-12-02 Codex: ANYだと未認証のブラウザーOPTIONSもJWT検証で拒否される。
+    template = Path(__file__).resolve().parents[1] / "template.yaml"
+    resources = yaml.load(template.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["Resources"]
+    events = resources["AiReceiptAnalyzeFunction"]["Properties"]["Events"]
+    methods = {
+        event["Properties"]["Method"]
+        for event in events.values()
+        if event["Properties"].get("Path") == "/ai/receipt/v2/{proxy+}"
+    }
+    assert methods == {"GET", "POST", "PUT"}
