@@ -33,6 +33,8 @@ def test_separate_store_and_amount_per_region():
         ("左店", -123.45), ("右店", 300.25),
     ]
     assert rows[1][1]["receiptDetails"][0]["quantity"] == 1
+    assert all((item["category1"], item["category2"]) == ("その他", "未分類")
+               for _, receipt, _ in rows for item in receipt["receiptDetails"])
 
 
 def test_duplicate_and_unknown_region_are_not_reported_as_full_success():

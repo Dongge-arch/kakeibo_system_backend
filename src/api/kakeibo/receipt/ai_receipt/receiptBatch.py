@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 
 from src.api.kakeibo.receipt.ai_receipt.aiReceiptBase import AiReceiptBase
 from src.api.kakeibo.receipt.ai_receipt.receiptAnalyzer import (
-    GeminiReceiptAnalyzer, build_category_prompt, clean_json_text, loads_ai_json,
+    GeminiReceiptAnalyzer, build_category_prompt, category_pairs, clean_json_text, loads_ai_json,
 )
 from src.api.kakeibo.receipt.new_receipt_registration.newReceiptRegistration import NewReceiptRegistration
 from src.common.functions.response import response
@@ -89,6 +89,12 @@ def parse_candidates(ai_text, analyzer, categories):
     raw = data["receipts"]
     results = []
     partial = data.get("partial") is True or len(raw) > MAX_RECEIPTS
+    # 2026-12-02 Codex: 分類マスタが空でも、不明な品目を登録可能な未分類へ寄せる。
+    if ("その他", "未分類") not in category_pairs(categories):
+        categories = {**categories, "category2": [
+            *(categories.get("category2") or []),
+            {"category1Name": "その他", "category2Name": "未分類", "taxRate": 0.10},
+        ]}
     for item in raw[:MAX_RECEIPTS]:
         if not isinstance(item, dict) or not isinstance(item.get("receiptInfo"), dict):
             partial = True
