@@ -3,6 +3,7 @@
 
 """既存 Lambda API を Home Server の検証用 ASGI サービスで実行する。"""
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -31,6 +32,7 @@ HTTP_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH"}
 EVENT_HEADERS = {"accept", "authorization", "content-type", "x-api-key"}
 LAN_HOST = "192.168.0.172"
 LAN_NETWORK = ip_network("192.168.0.0/24")
+PUBLIC_SNAPSHOT_HOST = "kakeibo.donghomesys.dpdns.org"
 PILOT_HANDLERS = frozenset({
     "app_settings_get", "app_settings_save", "budget_list", "budget_reference",
     "budget_registration", "budget_upsert", "category1_add", "category1_delete",
@@ -148,7 +150,7 @@ def _call_handler(handler, event, request_id):
         return handler(event, SimpleNamespace(aws_request_id=request_id))
 
 
-def _endpoint(handler, api_key, preview):
+def _endpoint(handler, api_key, preview, working_slots):
     async def invoke(request: Request):
         if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), api_key):
             return _json_error(403, "アクセスが許可されていません。")
@@ -171,7 +173,8 @@ def _endpoint(handler, api_key, preview):
 
         request_id = uuid.uuid4().hex
         try:
-            result = await run_in_threadpool(_call_handler, handler, _event(request, body), request_id)
+            async with working_slots:
+                result = await run_in_threadpool(_call_handler, handler, _event(request, body), request_id)
             return _response(result)
         except (KeyError, TypeError, ValueError, binascii.Error, psycopg.Error) as exc:
             LOGGER.error("Home API failed: request_id=%s type=%s", request_id, type(exc).__name__)
@@ -182,7 +185,11 @@ def _endpoint(handler, api_key, preview):
 def create_app():
     """接続とルートを確認し、プレビュー用の API を作成する。"""
     dsn, api_key, preview, snapshot = _check_configuration()
+    public_dir = os.environ.get("KAKEIBO_PUBLIC_SNAPSHOT_DIR")
+    if public_dir and not snapshot:
+        raise ValueError("The public Cloudflare route requires a read-only snapshot")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    working_slots = asyncio.Semaphore(2 if public_dir else 6)
 
     @app.get("/healthz")
     def health():
@@ -207,9 +214,11 @@ def create_app():
         if snapshot and module not in SNAPSHOT_HANDLERS:
             continue
         handler = import_module(f"lambda_api.{module}.lambda_handler").lambda_handler
-        app.add_api_route(path, _endpoint(handler, api_key, preview is not None), methods=[method])
+        app.add_api_route(path, _endpoint(handler, api_key, preview is not None, working_slots), methods=[method])
     if preview:
         _mount_preview(app, preview, api_key)
+    if public_dir:
+        _mount_public_snapshot(app, Path(public_dir), api_key)
     return app
 
 
@@ -238,3 +247,36 @@ def _mount_preview(app, directory, api_key):
         config = json.dumps({"apiBaseUrl": f"http://{LAN_HOST}:18746", "apiKey": api_key.decode()})
         return Response(f"window.__KAKEIBO_CONFIG__ = {config};\n", media_type="text/javascript",
                         headers={"Cache-Control": "no-store"})
+
+
+def _mount_public_snapshot(app, directory, api_key):
+    from deploy.home_api.cloudflare_access import AccessVerifier
+
+    # 2026-12-03 Codex: Tunnel 内でも Access の署名と対象アプリを照合する。
+    verifier = AccessVerifier(os.environ.get("KAKEIBO_CF_ACCESS_TEAM", ""),
+                              os.environ.get("KAKEIBO_CF_ACCESS_AUD", ""))
+    index = directory / "index.html"
+    if not index.is_file():
+        raise ValueError("The snapshot frontend is missing")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[PUBLIC_SNAPSHOT_HOST])
+
+    @app.middleware("http")
+    async def require_access(request, call_next):
+        token = request.headers.get("cf-access-jwt-assertion")
+        if not await run_in_threadpool(verifier.permits, token):
+            return _json_error(403, "アクセスが許可されていません。")
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    app.mount("/assets", StaticFiles(directory=directory / "assets"), name="snapshot-assets")
+
+    @app.get("/")
+    def snapshot_index():
+        return FileResponse(index)
+
+    @app.get("/config.js")
+    def snapshot_config():
+        config = json.dumps({"apiBaseUrl": f"https://{PUBLIC_SNAPSHOT_HOST}",
+                             "apiKey": api_key.decode(), "readOnlySnapshot": True})
+        return Response(f"window.__KAKEIBO_CONFIG__ = {config};\n", media_type="text/javascript")
