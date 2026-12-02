@@ -29,6 +29,54 @@ MAX_PIXELS = 30_000_000
 MAX_RECEIPTS = 8
 IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 
+# 2026-12-03 Codex: 複数レシートの構造を Gemini に指定し、JSON の崩れを防ぐ。
+TEXT_FIELD = {"type": "string"}
+AMOUNT_FIELD = {"type": ["number", "null"]}
+BATCH_RESPONSE_SCHEMA = {
+    "type": "object",
+    "required": ["partial", "receipts"],
+    "properties": {
+        "partial": {"type": "boolean"},
+        "receipts": {
+            "type": "array", "maxItems": MAX_RECEIPTS,
+            "items": {
+                "type": "object",
+                "required": ["region", "receiptInfo"],
+                "properties": {
+                    "region": {"type": ["array", "null"], "minItems": 4, "maxItems": 4,
+                               "items": {"type": "number"}},
+                    "receiptInfo": {
+                        "type": "object",
+                        "required": ["receiptDetails"],
+                        "properties": {
+                            **{key: TEXT_FIELD for key in (
+                                "invoiceRegistrationNumber", "supplierName", "storeName",
+                                "receiptNo", "receiptDate", "receiptTime",
+                            )},
+                            "totalPrice": AMOUNT_FIELD,
+                            "receiptDetails": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["itemName"],
+                                    "properties": {
+                                        **{key: TEXT_FIELD for key in (
+                                            "itemName", "category1", "category2", "quantityEvidence",
+                                        )},
+                                        **{key: AMOUNT_FIELD for key in (
+                                            "quantity", "unitPrice", "totalPrice", "discount",
+                                        )},
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    },
+}
+
 
 def valid_region(value):
     """補正後の画像に対する [左, 上, 右, 下] を検証する。"""
@@ -74,11 +122,7 @@ def batch_prompt(categories):
 通貨記号があるときはその直後の数値を価格として読み、前にある商品番号を価格や数量にしない。
 印字された単価・明細額・合計を返し、消費税を足したり引いたりしない。数量の根拠がない場合は1。
 分類に自信がない場合は その他 / 未分類。JSONオブジェクト以外は返さない。
-形式: {"partial":false,"receipts":[{"region":[0,0,1,1],"receiptInfo":{
- "invoiceRegistrationNumber":"","supplierName":"","storeName":"","receiptNo":"",
- "receiptDate":"YYYY-MM-DD","receiptTime":"HH:MM","totalPrice":0,"receiptDetails":[
- {"itemName":"","category1":"","category2":"","quantity":1,"quantityEvidence":"",
- "unitPrice":0,"totalPrice":0,"discount":0}]}}]}
+日付は YYYY-MM-DD、時刻は HH:MM。不明な価格は null とする。
 """ + build_category_prompt(categories)
 
 
@@ -347,6 +391,7 @@ class ReceiptBatch(AiReceiptBase):
             return
         row = rows[0]
         usage = None
+        phase = "image"
         try:
             local = LocalReceiptImages.configured()
             if local:
@@ -358,18 +403,21 @@ class ReceiptBatch(AiReceiptBase):
             if len(raw) != row["size_bytes"] or base64.b64encode(hashlib.sha256(raw).digest()).decode() != row["checksum"]:
                 raise ValueError("Invalid stored image")
             prepared = verified_image(raw, row["mime"])
+            phase = "categories"
             categories = self.merge_categories(None, user)
+            phase = "gemini"
             analyzer = GeminiReceiptAnalyzer(api_key=self.gemini_api_key, model=self.gemini_model, timeout=55)
             analyzer.api_retry_count = 1
             ai_text, usage = analyzer.generate_content(
                 [{"text": batch_prompt(categories)}, {"inline_data": {
                     "mime_type": "image/jpeg", "data": base64.b64encode(prepared).decode(),
-                }}], {"responseMimeType": "application/json"},
+                }}], {"responseMimeType": "application/json", "responseJsonSchema": BATCH_RESPONSE_SCHEMA},
             )
+            phase = "parse"
             candidates, partial = parse_candidates(ai_text, analyzer, categories)
         except Exception as error:
             self.database.rollback()
-            self.logger.warning("AI batch analysis failed (%s)", type(error).__name__)
+            self.logger.warning("AI batch analysis failed: phase=%s type=%s", phase, type(error).__name__)
             if usage:
                 self.record_usage({"usage": usage}, 422, user)
             self.finish_job(params, "FAILED", "画像は保存済みです。解析を再試行してください。")

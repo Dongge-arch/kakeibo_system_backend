@@ -14,7 +14,9 @@ import yaml
 from PIL import Image
 
 from src.api.kakeibo.receipt.ai_receipt.receiptAnalyzer import GeminiReceiptAnalyzer
-from src.api.kakeibo.receipt.ai_receipt.receiptBatch import ReceiptBatch, parse_candidates, valid_region, verified_image
+from src.api.kakeibo.receipt.ai_receipt.receiptBatch import (
+    BATCH_RESPONSE_SCHEMA, MAX_RECEIPTS, ReceiptBatch, parse_candidates, valid_region, verified_image,
+)
 
 
 def entry(name, region, amount):
@@ -47,6 +49,16 @@ def test_duplicate_and_unknown_region_are_not_reported_as_full_success():
     assert rows[1][0] is None and rows[1][2]
     assert valid_region([0, 0, 0, 1]) is None
     assert valid_region([0, 0, 0.5, float("nan")]) is None
+
+
+def test_batch_schema_keeps_unknown_and_fractional_amounts():
+    receipts = BATCH_RESPONSE_SCHEMA["properties"]["receipts"]
+    properties = receipts["items"]["properties"]
+    assert receipts["maxItems"] == MAX_RECEIPTS
+    assert "null" in properties["region"]["type"]
+    amounts = properties["receiptInfo"]["properties"]["receiptDetails"]["items"]["properties"]
+    assert amounts["unitPrice"]["type"] == ["number", "null"]
+    assert amounts["quantity"]["type"] == ["number", "null"]
 
 
 def test_original_is_not_changed_by_preparation():
