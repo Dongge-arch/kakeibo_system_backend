@@ -2,13 +2,15 @@
 # Copyright (c) 2026 Home Kakeibo System Contributors
 
 import os
+from pathlib import Path
 import yaml
 
 # コンフィグファイル名
 FILENAME = 'application.yaml'
 
-# コンフィグ読み込み
-APP_CONFIG = yaml.safe_load(open(os.path.join(os.path.dirname(__file__),FILENAME),'r',encoding='utf8').read())
+# 2026-12-03 Codex: Home Server の配布には秘密を含まない検証設定を指定できる。
+config_path = Path(os.environ.get("KAKEIBO_APPLICATION_CONFIG") or Path(__file__).with_name(FILENAME))
+APP_CONFIG = yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
 
 def _set_if_env(config_path, env_name):

@@ -1,0 +1,6 @@
+# 2026-12-03 Codex: DB URL と鍵は systemd の非公開 EnvironmentFile から取得する。
+database:
+  cloud:
+    initialize_schema: false
+api: {}
+storage: {}
