@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Home Kakeibo System Contributors
 
+import os
+
 from src.common.api_utils import (
     normalize_invoice_number,
     normalize_tax_flag,
@@ -33,6 +35,9 @@ class MasterDataBase(BaseRestApi):
     def ensure_invoice_schema(self):
         """店舗分類列を既存環境へ追加する。"""
         if MasterDataBase._invoice_schema_ready:
+            return
+        # 2026-12-03 Codex: 読み取り専用の復元 DB では実行時 DDL を行わない。
+        if os.environ.get("KAKEIBO_HOME_API_SNAPSHOT_DB"):
             return
         # 2026-11-05 Codex: 既存店舗を保持したまま、一覧の分類・絞り込みに使う列を追加する。
         self.database.execute(

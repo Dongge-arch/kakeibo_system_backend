@@ -43,6 +43,11 @@ PILOT_HANDLERS = frozenset({
     "salary_category_list", "user_login", "user_logout", "user_me", "user_profile",
     "user_register",
 })
+SNAPSHOT_HANDLERS = frozenset({
+    "app_settings_get", "budget_list", "budget_reference", "category1_list",
+    "category2_list", "dashboard_layout_get", "income_list", "receipt_reference",
+    "salary_category_list", "user_login", "user_logout", "user_me",
+})
 LOGGER = logging.getLogger(__name__)
 
 
@@ -79,16 +84,22 @@ def _check_configuration():
     config = conninfo_to_dict(dsn)
     # 本番 Neon や誤った DB への接続を起動前に拒否する。
     preview = os.environ.get("KAKEIBO_LAN_PREVIEW_DIR")
-    expected = ("kakeibo_home_api_preview", "kakeibo_home_api_preview") if preview else (
-        "kakeibo_home_api_staging", "kakeibo_home_api",
-    )
+    snapshot = os.environ.get("KAKEIBO_HOME_API_SNAPSHOT_DB")
+    if snapshot and (preview or not re.fullmatch(r"kakeibo_neon_[0-9]{8}_[0-9]{6}", snapshot)):
+        raise ValueError("Snapshot API requires a private migrated database without LAN preview")
+    if snapshot:
+        expected = (snapshot, "kakeibo_home_api_snapshot")
+    elif preview:
+        expected = ("kakeibo_home_api_preview", "kakeibo_home_api_preview")
+    else:
+        expected = ("kakeibo_home_api_staging", "kakeibo_home_api",)
     if (not config.get("host", "").startswith("/") or config.get("hostaddr")
             or any("," in config.get(name, "") for name in ("host", "port"))
             or "service" in config or (config.get("dbname"), config.get("user")) != expected
             or os.environ.get("KAKEIBO_DATABASE_INITIALIZE") != "false"
             or len(api_key) < 32 or len(signing_key) < 32 or api_key == signing_key):
         raise ValueError("Home API requires its private staging database and distinct credentials")
-    return dsn, api_key.encode(), Path(preview) if preview else None
+    return dsn, api_key.encode(), Path(preview) if preview else None, snapshot
 
 
 def _json_error(status, message):
@@ -170,7 +181,7 @@ def _endpoint(handler, api_key, preview):
 
 def create_app():
     """接続とルートを確認し、プレビュー用の API を作成する。"""
-    dsn, api_key, preview = _check_configuration()
+    dsn, api_key, preview, snapshot = _check_configuration()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @app.get("/healthz")
@@ -179,16 +190,22 @@ def create_app():
             with psycopg.connect(dsn, connect_timeout=3) as conn:
                 ready = conn.execute(
                     "SELECT to_regclass('kakeibo.receipt_info') IS NOT NULL "
-                    "AND to_regclass('kakeibo.user_info') IS NOT NULL"
+                    "AND to_regclass('kakeibo.user_info') IS NOT NULL "
+                    "AND (NOT %s OR current_setting('transaction_read_only') = 'on')",
+                    (bool(snapshot),),
                 ).fetchone()[0]
         except psycopg.Error:
             ready = False
         if not ready:
             return _json_error(503, "検証用データベースに接続できません。")
-        return JSONResponse({"ok": True, "mode": "preview" if preview else "staging"},
+        mode = "snapshot-readonly" if snapshot else "preview" if preview else "staging"
+        return JSONResponse({"ok": True, "mode": mode},
                             headers={"Cache-Control": "no-store"})
 
     for (method, path), module in pilot_routes().items():
+        # 2026-12-03 Codex: 読み取り専用の復元 DB に書き込みルートを登録しない。
+        if snapshot and module not in SNAPSHOT_HANDLERS:
+            continue
         handler = import_module(f"lambda_api.{module}.lambda_handler").lambda_handler
         app.add_api_route(path, _endpoint(handler, api_key, preview is not None), methods=[method])
     if preview:

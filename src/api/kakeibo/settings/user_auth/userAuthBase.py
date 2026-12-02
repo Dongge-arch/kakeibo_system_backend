@@ -4,6 +4,7 @@
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import uuid
@@ -403,6 +404,9 @@ class UserAuthBase(BaseRestApi):
             Any: 処理結果。
         """
         if not self.database or UserAuthBase._account_columns_ready:
+            return
+        # 2026-12-03 Codex: 復元スナップショットは事前検証済みのため認証時のDDLを実行しない。
+        if os.environ.get("KAKEIBO_HOME_API_SNAPSHOT_DB"):
             return
         for column in (
             "USER_PASSWORD", "RESET_TOKEN_HASH", "RESET_TOKEN_SALT",

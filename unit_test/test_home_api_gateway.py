@@ -142,3 +142,26 @@ def test_lan_preview_host_and_test_account_only(monkeypatch, staging_env, tmp_pa
                        json={"email": "person@example.com"}).status_code == 400
     assert client.post("/user/login", headers={"x-api-key": API_KEY},
                        json={"email": "test@example.invalid"}).status_code == 200
+
+
+def test_snapshot_exposes_only_read_routes(monkeypatch, staging_env):
+    database = "kakeibo_neon_20261203_063251"
+    monkeypatch.setenv("KAKEIBO_HOME_API_SNAPSHOT_DB", database)
+    monkeypatch.setenv("KAKEIBO_DATABASE_URL",
+                       f"host=/tmp/kakeibo dbname={database} user=kakeibo_home_api_snapshot")
+    monkeypatch.setattr(gateway, "import_module", lambda name: SimpleNamespace(
+        lambda_handler=lambda event, context: {"statusCode": 200, "body": {"ok": True}},
+    ))
+    client = TestClient(gateway.create_app())
+    headers = {"x-api-key": API_KEY}
+    assert client.post("/receipt/receiptReference", headers=headers, json={}).status_code == 200
+    assert client.post("/receipt/newReceiptRegistration", headers=headers, json={}).status_code == 404
+    assert client.post("/user/register", headers=headers, json={}).status_code == 404
+    assert client.post("/budget/budgets", headers=headers, json={}).status_code == 405
+
+
+def test_snapshot_cannot_enable_lan_preview(monkeypatch, staging_env, tmp_path):
+    monkeypatch.setenv("KAKEIBO_HOME_API_SNAPSHOT_DB", "kakeibo_neon_20261203_063251")
+    monkeypatch.setenv("KAKEIBO_LAN_PREVIEW_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="without LAN preview"):
+        gateway.create_app()
