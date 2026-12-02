@@ -50,10 +50,14 @@ SNAPSHOT_HANDLERS = frozenset({
     "category2_list", "dashboard_layout_get", "income_list", "receipt_reference",
     "salary_category_list", "user_login", "user_logout", "user_me",
 })
+LOCAL_AI_HANDLERS = frozenset({
+    "ai_receipt_analyze", "ai_receipt_usage", "ai_receipt_history", "ai_receipt_history_detail",
+    "ai_receipt_history_final",
+})
 LOGGER = logging.getLogger(__name__)
 
 
-def pilot_routes(template=TEMPLATE):
+def pilot_routes(template=TEMPLATE, enabled=PILOT_HANDLERS):
     """2026-12-03 Codex: SAM と API パスを共有し、検証済み対象だけ登録する。"""
     resources = yaml.load(template.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["Resources"]
     routes = {}
@@ -62,19 +66,21 @@ def pilot_routes(template=TEMPLATE):
             continue
         properties = resource["Properties"]
         module = PurePosixPath(properties.get("CodeUri", "")).name
-        if module not in PILOT_HANDLERS:
+        if module not in enabled:
             continue
         for event in properties.get("Events", {}).values():
             if event.get("Type") != "HttpApi":
                 continue
             settings = event["Properties"]
             method, path = settings["Method"], settings["Path"]
+            if module == "ai_receipt_analyze" and path == "/ai/receipt/v2/{proxy+}":
+                path = "/ai/receipt/v2/{proxy:path}"
             if (method not in HTTP_METHODS
-                    or not re.fullmatch(r"/[A-Za-z0-9_/{}/-]+", path)
+                    or not re.fullmatch(r"/[A-Za-z0-9_/{}/:-]+", path)
                     or (method, path) in routes):
                 raise ValueError("Invalid or duplicate HTTP route in the SAM template")
             routes[method, path] = module
-    if set(routes.values()) != PILOT_HANDLERS:
+    if set(routes.values()) != enabled:
         raise ValueError("Missing pilot handler in the SAM template")
     return routes
 
@@ -190,6 +196,13 @@ def create_app():
         raise ValueError("The public Cloudflare route requires a read-only snapshot")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     working_slots = asyncio.Semaphore(2 if public_dir else 6)
+    enabled = PILOT_HANDLERS
+    if not snapshot and os.environ.get("KAKEIBO_RECEIPT_IMAGE_DIR"):
+        from deploy.home_api.receipt_images import mount_receipt_images
+        from src.api.kakeibo.receipt.ai_receipt.localReceiptImages import LocalReceiptImages
+
+        mount_receipt_images(app, dsn, LocalReceiptImages.configured(), working_slots)
+        enabled |= LOCAL_AI_HANDLERS
 
     @app.get("/healthz")
     def health():
@@ -209,7 +222,7 @@ def create_app():
         return JSONResponse({"ok": True, "mode": mode},
                             headers={"Cache-Control": "no-store"})
 
-    for (method, path), module in pilot_routes().items():
+    for (method, path), module in pilot_routes(enabled=enabled).items():
         # 2026-12-03 Codex: 読み取り専用の復元 DB に書き込みルートを登録しない。
         if snapshot and module not in SNAPSHOT_HANDLERS:
             continue

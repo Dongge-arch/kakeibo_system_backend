@@ -14,6 +14,7 @@ from src.common.api_utils import now_ymd_hms
 from src.common.functions.response import response
 from src.common.auth_token import issue_token, verify_token
 from src.common.base import BaseRestApi
+from src.common.password_storage import MAX_PASSWORD_BYTES, PREFIX, derive_password, verify_password
 
 
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -68,6 +69,8 @@ class UserAuthBase(BaseRestApi):
             return response(400, {"errorMessage": "有効なメールアドレスを入力してください。"})
         if len(password) < 8:
             return response(400, {"errorMessage": "パスワードは8文字以上で入力してください。"})
+        if len(password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return response(400, {"errorMessage": "パスワードが長すぎます。"})
 
         exists = self.database.select(
             self.database.read_sql("SELECT_USER_INFO", location=__file__),
@@ -78,6 +81,7 @@ class UserAuthBase(BaseRestApi):
 
         user_id = uuid.uuid4().hex
         ymd, hms = now_ymd_hms()
+        digest, salt = derive_password(password)
         self.database.insert(
             self.database.read_sql("INSERT_USER_INFO", location=__file__),
             {
@@ -86,9 +90,9 @@ class UserAuthBase(BaseRestApi):
                 "USER_ID": user_id,
                 "USER_NAME": username,
                 "NICKNAME": nickname,
-                "USER_PASSWORD": password,
-                "PASSWORD_HASH": password,
-                "PASSWORD_SALT": "",
+                "USER_PASSWORD": None,
+                "PASSWORD_HASH": digest,
+                "PASSWORD_SALT": salt,
                 "CRE_DT": ymd,
                 "CRE_TM": hms,
                 "UPD_DT": ymd,
@@ -124,6 +128,7 @@ class UserAuthBase(BaseRestApi):
             return response(401, {"errorMessage": "メールアドレスまたはパスワードが正しくありません。"})
 
         row = rows[0]
+        self.upgrade_legacy_password(password, row)
         return self.issue_session(
             self.row_value(row, "USER_ID"),
             self.row_value(row, "USER_NAME"),
@@ -286,6 +291,8 @@ class UserAuthBase(BaseRestApi):
             return response(400, {"errorMessage": "リセットコードを入力してください。"})
         if len(new_password) < 8:
             return response(400, {"errorMessage": "新しいパスワードは8文字以上で入力してください。"})
+        if len(new_password.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            return response(400, {"errorMessage": "パスワードが長すぎます。"})
 
         rows = self.database.select(
             self.database.read_sql("SELECT_USER_INFO_06", location=__file__),
@@ -299,13 +306,14 @@ class UserAuthBase(BaseRestApi):
             return response(400, {"errorMessage": "リセットコードの有効期限が切れています。"})
 
         ymd, hms = now_ymd_hms()
+        digest, salt = derive_password(new_password)
         self.database.update(
             self.database.read_sql("UPDATE_USER_INFO_03", location=__file__),
             {
                 "UPD_PROG": "password_reset_confirm",
-                "USER_PASSWORD": new_password,
-                "PASSWORD_HASH": new_password,
-                "PASSWORD_SALT": "",
+                "USER_PASSWORD": None,
+                "PASSWORD_HASH": digest,
+                "PASSWORD_SALT": salt,
                 "UPD_DT": ymd,
                 "UPD_TM": hms,
                 "USER_ID": self.row_value(row, "USER_ID"),
@@ -347,23 +355,24 @@ class UserAuthBase(BaseRestApi):
         Returns:
             Any: 処理結果。
         """
-        plain_password = self.row_value(row, "USER_PASSWORD") or ""
-        if plain_password and hmac.compare_digest(str(password), str(plain_password)):
-            return True
+        return verify_password(password, self.row_value(row, "USER_PASSWORD") or "",
+                               self.row_value(row, "PASSWORD_HASH") or "",
+                               self.row_value(row, "PASSWORD_SALT") or "")
 
-        legacy_value = self.row_value(row, "PASSWORD_HASH") or ""
-        legacy_salt = self.row_value(row, "PASSWORD_SALT") or ""
-        if legacy_value and hmac.compare_digest(str(password), str(legacy_value)):
-            return True
-        if legacy_value and legacy_salt:
-            expected = hashlib.pbkdf2_hmac(
-                "sha256",
-                str(password).encode("utf-8"),
-                str(legacy_salt).encode("utf-8"),
-                120000,
-            ).hex()
-            return hmac.compare_digest(expected, str(legacy_value))
-        return False
+    def upgrade_legacy_password(self, password, row):
+        """2026-12-03 Codex: 移行後の書込み可能環境でのみ旧資格情報を更新する。"""
+        previous_salt = self.row_value(row, "PASSWORD_SALT")
+        if (os.environ.get("KAKEIBO_HOME_AUTH_UPGRADE") != "true"
+                or os.environ.get("KAKEIBO_HOME_API_SNAPSHOT_DB")
+                or (previous_salt or "").startswith(PREFIX)):
+            return
+        digest, salt = derive_password(password)
+        self.database.update(
+            self.database.read_sql("UPGRADE_PASSWORD_HASH", location=__file__),
+            {"USER_ID": self.row_value(row, "USER_ID"), "PASSWORD_HASH": digest, "PASSWORD_SALT": salt,
+             "PREVIOUS_HASH": self.row_value(row, "PASSWORD_HASH"), "PREVIOUS_SALT": previous_salt,
+             "PREVIOUS_PLAIN": self.row_value(row, "USER_PASSWORD")},
+        )
 
     def reset_token_matches(self, reset_token, row):
         """

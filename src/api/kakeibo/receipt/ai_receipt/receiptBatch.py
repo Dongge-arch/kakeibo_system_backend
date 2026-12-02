@@ -17,6 +17,7 @@ from botocore.exceptions import ClientError
 from PIL import Image, ImageOps
 
 from src.api.kakeibo.receipt.ai_receipt.aiReceiptBase import AiReceiptBase
+from src.api.kakeibo.receipt.ai_receipt.localReceiptImages import LOCAL_VERSION, MAX_BYTES, LocalReceiptImages
 from src.api.kakeibo.receipt.ai_receipt.receiptAnalyzer import (
     GeminiReceiptAnalyzer, build_category_prompt, category_pairs, clean_json_text, loads_ai_json,
 )
@@ -24,7 +25,6 @@ from src.api.kakeibo.receipt.new_receipt_registration.newReceiptRegistration imp
 from src.common.functions.response import response
 
 
-MAX_BYTES = 20 * 1024 * 1024
 MAX_PIXELS = 30_000_000
 MAX_RECEIPTS = 8
 IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
@@ -175,12 +175,16 @@ class ReceiptBatch(AiReceiptBase):
         if mime not in IMAGE_FORMATS or type(size) is not int or not 0 < size <= MAX_BYTES or len(decoded) != 32:
             return response(400, {"errorMessage": "20 MB 以下の JPEG、PNG、WebP を選択してください。"})
         image = uuid4()
-        fields = {"Content-Type": mime, "x-amz-checksum-algorithm": "SHA256", "x-amz-checksum-sha256": digest}
-        upload = self.s3.generate_presigned_post(
-            Bucket=self.bucket, Key=f"incoming/{image}", Fields=fields,
-            Conditions=[*({key: value} for key, value in fields.items()), ["content-length-range", size, size]],
-            ExpiresIn=300,
-        )
+        local = LocalReceiptImages.configured()
+        if local:
+            upload = {"url": local.url(image, "upload"), "method": "PUT", "fields": {}}
+        else:
+            fields = {"Content-Type": mime, "x-amz-checksum-algorithm": "SHA256", "x-amz-checksum-sha256": digest}
+            upload = self.s3.generate_presigned_post(
+                Bucket=self.bucket, Key=f"incoming/{image}", Fields=fields,
+                Conditions=[*({key: value} for key, value in fields.items()), ["content-length-range", size, size]],
+                ExpiresIn=300,
+            )
         self.database.execute(
             """INSERT INTO kakeibo.ai_receipt_batch (id, user_id, mime, size_bytes, checksum)
                VALUES (%(id)s, %(user)s, %(mime)s, %(size)s, %(digest)s)""",
@@ -196,13 +200,20 @@ class ReceiptBatch(AiReceiptBase):
 
     def start(self, body, user):
         batch = UUID(str(body.get("imageId") or ""))
+        local = LocalReceiptImages.configured()
         with self.database.connector.transaction():
             row = self.find_batch(batch, user, lock=True)
             if not row:
                 return response(404, {"errorMessage": "画像が見つかりません。"})
             version = row["object_version"]
             state = row["status"]
-            if not version:
+            if local:
+                try:
+                    local.read(batch, row)
+                except (OSError, ValueError):
+                    return response(409, {"errorMessage": "原画像を確認できません。再度取り込んでください。"})
+                version = LOCAL_VERSION
+            elif not version:
                 source = f"incoming/{batch}"
                 try:
                     head = self.s3.head_object(Bucket=self.bucket, Key=source, ChecksumMode="ENABLED")
@@ -228,7 +239,7 @@ class ReceiptBatch(AiReceiptBase):
             else:
                 attempt = row["attempt"]
         self.database.connector.commit()
-        if state == "QUEUED":
+        if state == "QUEUED" and not local:
             try:
                 boto3.client("sqs").send_message(
                     QueueUrl=os.environ["AI_RECEIPT_QUEUE_URL"],
@@ -271,6 +282,11 @@ class ReceiptBatch(AiReceiptBase):
         row = self.find_batch(batch, user)
         if not row or not row["object_version"]:
             return response(404, {"errorMessage": "画像が見つかりません。"})
+        local = LocalReceiptImages.configured()
+        if local:
+            if not local.path(batch).is_file():
+                return response(404, {"errorMessage": "原画像がローカルにありません。"})
+            return response(200, {"url": local.url(batch, "view")})
         url = self.s3.generate_presigned_url(
             "get_object",
             Params={"Bucket": self.bucket, "Key": f"original/{batch}", "VersionId": row["object_version"],
@@ -332,9 +348,13 @@ class ReceiptBatch(AiReceiptBase):
         row = rows[0]
         usage = None
         try:
-            obj = self.s3.get_object(Bucket=self.bucket, Key=f"original/{batch}", VersionId=row["object_version"])
-            with obj["Body"] as stream:
-                raw = stream.read(MAX_BYTES + 1)
+            local = LocalReceiptImages.configured()
+            if local:
+                raw = local.read(batch, row)
+            else:
+                obj = self.s3.get_object(Bucket=self.bucket, Key=f"original/{batch}", VersionId=row["object_version"])
+                with obj["Body"] as stream:
+                    raw = stream.read(MAX_BYTES + 1)
             if len(raw) != row["size_bytes"] or base64.b64encode(hashlib.sha256(raw).digest()).decode() != row["checksum"]:
                 raise ValueError("Invalid stored image")
             prepared = verified_image(raw, row["mime"])

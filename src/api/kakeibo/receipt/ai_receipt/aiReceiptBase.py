@@ -101,7 +101,7 @@ class AiReceiptBase(BaseRestApi):
 
         try:
             legacy_image_id = None
-            if image_base64 and os.environ.get("AI_RECEIPT_IMAGE_BUCKET"):
+            if image_base64 and (os.environ.get("AI_RECEIPT_IMAGE_BUCKET") or os.environ.get("KAKEIBO_RECEIPT_IMAGE_DIR")):
                 # 2026-12-01 Codex: 旧クライアントから受け取った画像も解析前に非公開で保存する。
                 import boto3
                 from src.api.kakeibo.receipt.ai_receipt.receiptBatch import MAX_BYTES, verified_image
@@ -115,10 +115,19 @@ class AiReceiptBase(BaseRestApi):
                     return response(400, {"errorMessage": "有効なレシート画像を選択してください。"})
                 legacy_image_id = uuid.uuid4().hex
                 try:
-                    boto3.client("s3").put_object(
-                        Bucket=os.environ["AI_RECEIPT_IMAGE_BUCKET"], Key=f"legacy/{legacy_image_id}",
-                        Body=raw, ContentType=payload["imageMimeType"],
-                    )
+                    from src.api.kakeibo.receipt.ai_receipt.localReceiptImages import LocalReceiptImages
+                    local = LocalReceiptImages.configured()
+                    if local:
+                        import hashlib
+                        local.write(legacy_image_id, raw, {
+                            "size_bytes": len(raw),
+                            "checksum": base64.b64encode(hashlib.sha256(raw).digest()).decode(),
+                        })
+                    else:
+                        boto3.client("s3").put_object(
+                            Bucket=os.environ["AI_RECEIPT_IMAGE_BUCKET"], Key=f"legacy/{legacy_image_id}",
+                            Body=raw, ContentType=payload["imageMimeType"],
+                        )
                 except Exception as error:
                     self.logger.warning("Legacy receipt image storage failed (%s)", type(error).__name__)
                     return response(503, {"errorMessage": "原画像を保存できないため、解析を開始しませんでした。"})
