@@ -80,3 +80,65 @@ def test_rejects_missing_api_key_and_invalid_or_oversized_body(client_with_event
     assert client.post(route, headers=headers, json=[]).status_code == 400
     assert client.post(route, headers=headers, content=b"a" * (gateway.MAX_BODY_BYTES + 1)).status_code == 413
     assert events == []
+
+
+def test_request_scope_closes_connections_after_success_or_exception(monkeypatch, staging_env):
+    from src.common.base.base import Singleton
+    from src.common.database import factory
+
+    class TestHandler(Singleton):
+        pass
+
+    class FakeDatabase:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    instances, connections = [], []
+    monkeypatch.setattr(factory, "Postgresql", FakeDatabase)
+
+    def handler(event, context):
+        instances.append(TestHandler())
+        connections.append(factory.create_database())
+        if event["fail"]:
+            raise RuntimeError("test")
+        return {"statusCode": 200}
+
+    singleton = TestHandler()
+    assert gateway._call_handler(handler, {"fail": False}, "first")["statusCode"] == 200
+    with pytest.raises(RuntimeError, match="test"):
+        gateway._call_handler(handler, {"fail": True}, "second")
+    assert all(conn.closed for conn in connections)
+    assert instances[0] is not instances[1] and instances[0] is not singleton
+    assert TestHandler() is singleton
+
+
+def test_lan_preview_never_uses_staging_database(monkeypatch, staging_env, tmp_path):
+    monkeypatch.setenv("KAKEIBO_LAN_PREVIEW_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="private staging database"):
+        gateway.create_app()
+
+
+def test_lan_preview_host_and_test_account_only(monkeypatch, staging_env, tmp_path):
+    monkeypatch.setenv("KAKEIBO_LAN_PREVIEW_DIR", str(tmp_path))
+    monkeypatch.setenv("KAKEIBO_DATABASE_URL",
+                       "host=/tmp/kakeibo dbname=kakeibo_home_api_preview user=kakeibo_home_api_preview")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<title>Preview</title>", encoding="utf-8")
+    monkeypatch.setattr(gateway, "import_module", lambda name: SimpleNamespace(
+        lambda_handler=lambda event, context: {"statusCode": 200, "body": {"ok": True}},
+    ))
+    app = gateway.create_app()
+    base_url = f"http://{gateway.LAN_HOST}:18746"
+    client = TestClient(app, base_url=base_url, client=("192.168.0.40", 50000))
+    outside = TestClient(app, base_url=base_url, client=("203.0.113.22", 50000))
+    assert client.get("/").status_code == 200
+    assert f"http://{gateway.LAN_HOST}:18746" in client.get("/config.js").text
+    assert client.get("/", headers={"host": "untrusted.example"}).status_code == 400
+    assert outside.get("/").status_code == 403
+    assert client.post("/user/login", headers={"x-api-key": API_KEY},
+                       json={"email": "person@example.com"}).status_code == 400
+    assert client.post("/user/login", headers={"x-api-key": API_KEY},
+                       json={"email": "test@example.invalid"}).status_code == 200

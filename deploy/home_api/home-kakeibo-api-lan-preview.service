@@ -1,0 +1,24 @@
+[Unit]
+Description=Home Kakeibo LAN-only preview
+Requires=home-kakeibo-neon-migration-db.service
+Wants=network-online.target
+After=home-kakeibo-neon-migration-db.service network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/home-kakeibo-api-staging/current
+EnvironmentFile=%h/.local/state/home-kakeibo-api-staging/preview.env
+Environment=KAKEIBO_APPLICATION_CONFIG=%h/.local/share/home-kakeibo-api-staging/current/deploy/home_api/application.staging.yaml
+Environment=KAKEIBO_LAN_PREVIEW_DIR=%h/.local/share/home-kakeibo-api-staging/preview-web
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/home-kakeibo-api-staging/.venv/bin/python -m uvicorn deploy.home_api.gateway:create_app --factory --host 192.168.0.172 --port 18746 --no-proxy-headers --no-access-log --limit-concurrency 5
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

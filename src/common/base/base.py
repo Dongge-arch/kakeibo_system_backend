@@ -6,8 +6,23 @@
 import os
 import sys
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from src.common.logging import Logging
+
+
+_transient_instances = ContextVar("kakeibo_transient_instances", default=False)
+
+
+@contextmanager
+def transient_base_instances():
+    """2026-12-03 Codex: 並行 HTTP リクエスト間で処理オブジェクトを共有しない。"""
+    token = _transient_instances.set(True)
+    try:
+        yield
+    finally:
+        _transient_instances.reset(token)
 
 
 class Singleton(ABC):
@@ -26,6 +41,8 @@ class Singleton(ABC):
         Returns:
             Any: 処理結果。
         """
+        if _transient_instances.get():
+            return super().__new__(cls)
         if not hasattr(cls, "_instance"):
             cls._instance = super().__new__(cls)
         return cls._instance

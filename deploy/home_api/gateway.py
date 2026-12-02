@@ -12,20 +12,25 @@ import os
 import re
 import uuid
 from importlib import import_module
+from ipaddress import ip_address, ip_network
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import psycopg
 import yaml
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 from psycopg.conninfo import conninfo_to_dict
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "template.yaml"
 MAX_BODY_BYTES = 2 * 1024 * 1024
 HTTP_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH"}
 EVENT_HEADERS = {"accept", "authorization", "content-type", "x-api-key"}
+LAN_HOST = "192.168.0.172"
+LAN_NETWORK = ip_network("192.168.0.0/24")
 PILOT_HANDLERS = frozenset({
     "app_settings_get", "app_settings_save", "budget_list", "budget_reference",
     "budget_registration", "budget_upsert", "category1_add", "category1_delete",
@@ -73,14 +78,17 @@ def _check_configuration():
     signing_key = os.environ.get("KAKEIBO_JWT_SECRET", "")
     config = conninfo_to_dict(dsn)
     # 本番 Neon や誤った DB への接続を起動前に拒否する。
+    preview = os.environ.get("KAKEIBO_LAN_PREVIEW_DIR")
+    expected = ("kakeibo_home_api_preview", "kakeibo_home_api_preview") if preview else (
+        "kakeibo_home_api_staging", "kakeibo_home_api",
+    )
     if (not config.get("host", "").startswith("/") or config.get("hostaddr")
             or any("," in config.get(name, "") for name in ("host", "port"))
-            or "service" in config or config.get("user") != "kakeibo_home_api"
-            or config.get("dbname") != "kakeibo_home_api_staging"
+            or "service" in config or (config.get("dbname"), config.get("user")) != expected
             or os.environ.get("KAKEIBO_DATABASE_INITIALIZE") != "false"
             or len(api_key) < 32 or len(signing_key) < 32 or api_key == signing_key):
         raise ValueError("Home API requires its private staging database and distinct credentials")
-    return dsn, api_key.encode()
+    return dsn, api_key.encode(), Path(preview) if preview else None
 
 
 def _json_error(status, message):
@@ -121,7 +129,15 @@ def _response(result):
     return JSONResponse(body, status_code=status, headers=safe_headers)
 
 
-def _endpoint(handler, api_key):
+def _call_handler(handler, event, request_id):
+    from src.common.base.base import transient_base_instances
+    from src.common.database.factory import close_request_connections
+
+    with transient_base_instances(), close_request_connections():
+        return handler(event, SimpleNamespace(aws_request_id=request_id))
+
+
+def _endpoint(handler, api_key, preview):
     async def invoke(request: Request):
         if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), api_key):
             return _json_error(403, "アクセスが許可されていません。")
@@ -137,9 +153,14 @@ def _endpoint(handler, api_key):
         except (ValueError, UnicodeError):
             return _json_error(400, "JSON オブジェクトを入力してください。")
 
+        if preview and request.url.path in {"/user/register", "/user/login"}:
+            email = body.get("email") or body.get("username")
+            if not isinstance(email, str) or not email.strip().lower().endswith("@example.invalid"):
+                return _json_error(400, "プレビューでは example.invalid のテストアカウントを使用してください。")
+
         request_id = uuid.uuid4().hex
         try:
-            result = await run_in_threadpool(handler, _event(request, body), SimpleNamespace(aws_request_id=request_id))
+            result = await run_in_threadpool(_call_handler, handler, _event(request, body), request_id)
             return _response(result)
         except (KeyError, TypeError, ValueError, binascii.Error, psycopg.Error) as exc:
             LOGGER.error("Home API failed: request_id=%s type=%s", request_id, type(exc).__name__)
@@ -149,7 +170,7 @@ def _endpoint(handler, api_key):
 
 def create_app():
     """接続とルートを確認し、プレビュー用の API を作成する。"""
-    dsn, api_key = _check_configuration()
+    dsn, api_key, preview = _check_configuration()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
     @app.get("/healthz")
@@ -164,9 +185,39 @@ def create_app():
             ready = False
         if not ready:
             return _json_error(503, "検証用データベースに接続できません。")
-        return JSONResponse({"ok": True, "mode": "staging"}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"ok": True, "mode": "preview" if preview else "staging"},
+                            headers={"Cache-Control": "no-store"})
 
     for (method, path), module in pilot_routes().items():
         handler = import_module(f"lambda_api.{module}.lambda_handler").lambda_handler
-        app.add_api_route(path, _endpoint(handler, api_key), methods=[method])
+        app.add_api_route(path, _endpoint(handler, api_key, preview is not None), methods=[method])
+    if preview:
+        _mount_preview(app, preview, api_key)
     return app
+
+
+def _mount_preview(app, directory, api_key):
+    """LAN では隔離 DB に接続する React 資産だけを提供する。"""
+    index = directory / "index.html"
+    if not index.is_file():
+        raise ValueError("The LAN preview frontend is missing")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=[LAN_HOST])
+
+    @app.middleware("http")
+    async def restrict_lan(request, call_next):
+        # プロキシヘッダーではなく、接続元を確認する。
+        if request.client is None or ip_address(request.client.host) not in LAN_NETWORK:
+            return _json_error(403, "LAN 内から接続してください。")
+        return await call_next(request)
+
+    app.mount("/assets", StaticFiles(directory=directory / "assets"), name="preview-assets")
+
+    @app.get("/")
+    def preview_index():
+        return FileResponse(index, headers={"Cache-Control": "no-store"})
+
+    @app.get("/config.js")
+    def preview_config():
+        config = json.dumps({"apiBaseUrl": f"http://{LAN_HOST}:18746", "apiKey": api_key.decode()})
+        return Response(f"window.__KAKEIBO_CONFIG__ = {config};\n", media_type="text/javascript",
+                        headers={"Cache-Control": "no-store"})
