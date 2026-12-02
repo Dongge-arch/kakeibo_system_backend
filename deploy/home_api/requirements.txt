@@ -1,0 +1,3 @@
+-r ../../lambda_api/requirements-layer.txt
+fastapi==0.123.10
+uvicorn==0.38.0

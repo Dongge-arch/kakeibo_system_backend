@@ -1,0 +1,21 @@
+[Unit]
+Description=Home Kakeibo AWS-compatible staging API
+Requires=home-kakeibo-neon-migration-db.service
+After=home-kakeibo-neon-migration-db.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/home-kakeibo-api-staging/current
+EnvironmentFile=%h/.local/state/home-kakeibo-api-staging/app.env
+Environment=AWS_EC2_METADATA_DISABLED=true
+Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
+Environment=AWS_CONFIG_FILE=/dev/null
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.local/share/home-kakeibo-api-staging/.venv/bin/python -m uvicorn deploy.home_api.gateway:create_app --factory --host 127.0.0.1 --port 18746 --no-proxy-headers --no-access-log --limit-concurrency 6
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
