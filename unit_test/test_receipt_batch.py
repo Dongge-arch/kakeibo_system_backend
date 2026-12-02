@@ -53,12 +53,17 @@ def test_duplicate_and_unknown_region_are_not_reported_as_full_success():
 
 def test_batch_schema_keeps_unknown_and_fractional_amounts():
     receipts = BATCH_RESPONSE_SCHEMA["properties"]["receipts"]
-    properties = receipts["items"]["properties"]
-    assert receipts["maxItems"] == MAX_RECEIPTS
+    item = receipts["items"]
+    properties = item["properties"]
+    assert set(item["required"]) == set(properties)
+    assert "maxItems" not in receipts
     assert "null" in properties["region"]["type"]
     amounts = properties["receiptInfo"]["properties"]["receiptDetails"]["items"]["properties"]
     assert amounts["unitPrice"]["type"] == ["number", "null"]
     assert amounts["quantity"]["type"] == ["number", "null"]
+    entries = [entry("A", None, 1.5) for _ in range(MAX_RECEIPTS + 1)]
+    candidates, partial = parse_candidates(json.dumps({"receipts": entries}), GeminiReceiptAnalyzer(), {})
+    assert partial and len(candidates) == MAX_RECEIPTS
 
 
 def test_original_is_not_changed_by_preparation():

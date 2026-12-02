@@ -32,50 +32,37 @@ IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 # 2026-12-03 Codex: 複数レシートの構造を Gemini に指定し、JSON の崩れを防ぐ。
 TEXT_FIELD = {"type": "string"}
 AMOUNT_FIELD = {"type": ["number", "null"]}
-BATCH_RESPONSE_SCHEMA = {
-    "type": "object",
-    "required": ["partial", "receipts"],
-    "properties": {
-        "partial": {"type": "boolean"},
-        "receipts": {
-            "type": "array", "maxItems": MAX_RECEIPTS,
-            "items": {
-                "type": "object",
-                "required": ["region", "receiptInfo"],
-                "properties": {
-                    "region": {"type": ["array", "null"], "minItems": 4, "maxItems": 4,
-                               "items": {"type": "number"}},
-                    "receiptInfo": {
-                        "type": "object",
-                        "required": ["receiptDetails"],
-                        "properties": {
-                            **{key: TEXT_FIELD for key in (
-                                "invoiceRegistrationNumber", "supplierName", "storeName",
-                                "receiptNo", "receiptDate", "receiptTime",
-                            )},
-                            "totalPrice": AMOUNT_FIELD,
-                            "receiptDetails": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "required": ["itemName"],
-                                    "properties": {
-                                        **{key: TEXT_FIELD for key in (
-                                            "itemName", "category1", "category2", "quantityEvidence",
-                                        )},
-                                        **{key: AMOUNT_FIELD for key in (
-                                            "quantity", "unitPrice", "totalPrice", "discount",
-                                        )},
-                                    },
-                                },
-                            },
-                        },
-                    },
+
+
+def required_object(properties):
+    return {"type": "object", "required": list(properties), "properties": properties}
+
+
+# 2026-12-03 Codex: 任意キーと配列長の組合せは Gemini の状態数上限を超える。
+# 配列の件数・座標は受信後に検証し、未知の文字列・数値はそれぞれ空文字・null とする。
+BATCH_RESPONSE_SCHEMA = required_object({
+    "partial": {"type": "boolean"},
+    "receipts": {
+        "type": "array",
+        "items": required_object({
+            "region": {"type": ["array", "null"], "items": {"type": "number"}},
+            "receiptInfo": required_object({
+                **{key: TEXT_FIELD for key in (
+                    "invoiceRegistrationNumber", "supplierName", "storeName",
+                    "receiptNo", "receiptDate", "receiptTime",
+                )},
+                "totalPrice": AMOUNT_FIELD,
+                "receiptDetails": {
+                    "type": "array",
+                    "items": required_object({
+                        **{key: TEXT_FIELD for key in ("itemName", "category1", "category2", "quantityEvidence")},
+                        **{key: AMOUNT_FIELD for key in ("quantity", "unitPrice", "totalPrice", "discount")},
+                    }),
                 },
-            },
-        },
+            }),
+        }),
     },
-}
+})
 
 
 def valid_region(value):
@@ -122,7 +109,7 @@ def batch_prompt(categories):
 通貨記号があるときはその直後の数値を価格として読み、前にある商品番号を価格や数量にしない。
 印字された単価・明細額・合計を返し、消費税を足したり引いたりしない。数量の根拠がない場合は1。
 分類に自信がない場合は その他 / 未分類。JSONオブジェクト以外は返さない。
-日付は YYYY-MM-DD、時刻は HH:MM。不明な価格は null とする。
+日付は YYYY-MM-DD、時刻は HH:MM。不明な文字列は空文字、価格は null とする。
 """ + build_category_prompt(categories)
 
 
