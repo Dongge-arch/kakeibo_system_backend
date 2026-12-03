@@ -16,6 +16,7 @@ from PIL.Image import DecompressionBombError
 
 from src.api.kakeibo.receipt.localSupplierLogos import LocalSupplierLogos
 from src.common.api_utils import normalize_invoice_number
+from src.common.auth_context import get_current_user_id
 from src.common.config import APP_CONFIG
 
 
@@ -162,8 +163,11 @@ class SupplierLogoStorage:
             return ""
 
         if self.local:
+            user_id = get_current_user_id()
+            if not user_id:
+                return ""
             try:
-                return self.local.write(key.removeprefix(f"{self.prefix}/"), body)
+                return self.local.write(key.removeprefix(f"{self.prefix}/"), body, user_id)
             except (OSError, ValueError, SyntaxError, DecompressionBombError):
                 log.warning("Skipped invalid or unavailable local supplier logo")
                 return ""
@@ -220,7 +224,8 @@ class SupplierLogoStorage:
             for invoice_number in numbers
         }
         if self.local:
-            return {invoice: self.local.url(key.removeprefix(f"{self.prefix}/"))
+            user_id = get_current_user_id() or ""
+            return {invoice: self.local.url(key.removeprefix(f"{self.prefix}/"), user_id)
                     for invoice, key in number_to_key.items()}
         keys = list(dict.fromkeys(key for key in number_to_key.values() if key))
         if not keys:

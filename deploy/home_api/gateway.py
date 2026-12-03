@@ -267,11 +267,11 @@ def _mount_supplier_logos(app):
     storage = LocalSupplierLogos.configured()
 
     @app.get("/supplier-logos/{invoice}")
-    def supplier_logo(invoice: str, expires: int = 0, signature: str = ""):
-        if not storage.accepts(invoice, expires, signature):
+    def supplier_logo(invoice: str, expires: int = 0, signature: str = "", owner: str = ""):
+        if not storage.accepts(invoice, expires, signature, owner):
             return _json_error(404, "画像が見つかりません。")
         try:
-            data, media_type = storage.read(invoice)
+            data, media_type = storage.read(invoice, owner)
         except (OSError, ValueError, SyntaxError, DecompressionBombError):
             return _json_error(404, "画像が見つかりません。")
         return Response(data, media_type=media_type,

@@ -14,6 +14,7 @@ from PIL import Image
 
 
 INVOICE = re.compile(r"[TA][0-9]{13}")
+OWNER = re.compile(r"[a-z0-9]{32}")
 MAX_BYTES = 2 * 1024 * 1024
 CONTENT_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif"}
 
@@ -30,27 +31,33 @@ class LocalSupplierLogos:
         directory = os.environ.get("KAKEIBO_SUPPLIER_LOGO_DIR")
         return cls(directory, os.environ.get("KAKEIBO_JWT_SECRET", "")) if directory else None
 
-    def path(self, invoice):
-        return self.directory / invoice if INVOICE.fullmatch(invoice) else None
+    def path(self, invoice, owner=""):
+        if not INVOICE.fullmatch(invoice) or (owner and not OWNER.fullmatch(owner)):
+            return None
+        return self.directory / (f"{owner}-{invoice}" if owner else invoice)
 
-    def _signature(self, invoice, expires):
-        message = f"supplier-logo/v1:{invoice}:{expires}".encode()
+    def _signature(self, invoice, expires, owner):
+        message = f"supplier-logo/v1:{invoice}:{expires}:{owner}".encode()
         return hmac.new(self.key, message, hashlib.sha256).hexdigest()
 
-    def url(self, invoice):
-        path = self.path(invoice)
+    def url(self, invoice, owner=""):
+        # 2026-12-03 Codex: 画像の差し替えはアカウント単位。移行済みの店舗画像は共通の既定値。
+        path = self.path(invoice, owner)
+        if owner and (not path or path.is_symlink() or not path.is_file()):
+            owner = ""
+            path = self.path(invoice)
         if not path or path.is_symlink() or not path.is_file():
             return ""
         expires = int(time.time()) + 300
-        query = urlencode({"expires": expires, "signature": self._signature(invoice, expires)})
+        query = urlencode({"expires": expires, "signature": self._signature(invoice, expires, owner), "owner": owner})
         return f"/supplier-logos/{invoice}?{query}"
 
-    def accepts(self, invoice, expires, signature):
-        if not INVOICE.fullmatch(invoice) or len(signature) != 64 or not signature.isascii():
+    def accepts(self, invoice, expires, signature, owner=""):
+        if not self.path(invoice, owner) or len(signature) != 64 or not signature.isascii():
             return False
         if not int(time.time()) <= expires <= int(time.time()) + 300:
             return False
-        return hmac.compare_digest(signature, self._signature(invoice, expires))
+        return hmac.compare_digest(signature, self._signature(invoice, expires, owner))
 
     @staticmethod
     def content_type(data):
@@ -64,16 +71,16 @@ class LocalSupplierLogos:
             image.verify()
         return media_type
 
-    def read(self, invoice):
-        path = self.path(invoice)
+    def read(self, invoice, owner=""):
+        path = self.path(invoice, owner)
         if not path or path.is_symlink() or not path.is_file():
             raise FileNotFoundError()
         with path.open("rb") as stream:
             data = stream.read(MAX_BYTES + 1)
         return data, self.content_type(data)
 
-    def write(self, invoice, data):
-        path = self.path(invoice)
+    def write(self, invoice, data, owner=""):
+        path = self.path(invoice, owner)
         if not path:
             return ""
         self.content_type(data)
