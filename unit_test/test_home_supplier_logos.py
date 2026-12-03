@@ -5,8 +5,7 @@ import io
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from PIL import Image
-from PIL.UnidentifiedImageError import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 
 from src.api.kakeibo.receipt.localSupplierLogos import LocalSupplierLogos
 from src.api.kakeibo.receipt.supplierLogoStorage import SupplierLogoStorage
