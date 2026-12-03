@@ -191,6 +191,11 @@ class RecurringExpenseBase(BaseRestApi):
         name = self.row_value(row, "RULE_NAME", "rule_name", "rulename") or "定期出費"
         item_name = self.row_value(row, "ITEM_NAME", "item_name", "itemname") or name
         amount = float(self.row_value(row, "AMOUNT", "amount") or 0)
+        category1 = self.row_value(row, "CAT1", "cat1")
+        category2 = self.row_value(row, "CAT2", "cat2")
+        # 2026-12-03 Codex: 分類なしで保存済みの設定も、明細の必須分類を補完して実行する。
+        if not category1 or not category2:
+            category1, category2 = "その他", "未分類"
         receipt_info = {
             "invoiceRegistrationNumber": "",
             "supplierName": "",
@@ -202,8 +207,8 @@ class RecurringExpenseBase(BaseRestApi):
             "receiptDetailCount": 1,
             "receiptDetails": [{
                 "itemName": item_name,
-                "category1": self.row_value(row, "CAT1", "cat1") or "",
-                "category2": self.row_value(row, "CAT2", "cat2") or "",
+                "category1": category1,
+                "category2": category2,
                 "quantity": 1,
                 "unitPrice": amount,
                 "discount": 0,
