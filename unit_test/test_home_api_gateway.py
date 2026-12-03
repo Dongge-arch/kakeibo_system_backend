@@ -44,7 +44,8 @@ def test_pilot_routes_share_sam_paths_and_exclude_side_effect_services():
 
 def test_local_household_proxies_preserve_aliases_without_arbitrary_methods():
     routes = gateway.pilot_routes(enabled=gateway.LOCAL_HOUSEHOLD_HANDLERS)
-    assert len(routes) == 12
+    assert len(routes) == 13
+    assert routes["POST", "/recurring-expenses/run-due"] == "recurring_expenses_run_due"
     for prefix, handler in (("meal", "meal"), ("kitchen", "meal"), ("childcare", "childcare")):
         assert {method for method, path in routes if path == f"/{prefix}/{{proxy:path}}"} == {
             "GET", "POST", "PUT", "DELETE",
@@ -169,6 +170,7 @@ def test_snapshot_exposes_only_read_routes(monkeypatch, staging_env):
     assert client.post("/receipt/newReceiptRegistration", headers=headers, json={}).status_code == 404
     assert client.post("/user/register", headers=headers, json={}).status_code == 404
     assert client.get("/childcare/families", headers=headers).status_code == 404
+    assert client.post("/recurring-expenses/run-due", headers=headers).status_code == 404
     assert client.post("/budget/budgets", headers=headers, json={}).status_code == 405
 
 

@@ -3,10 +3,11 @@
 
 from calendar import monthrange
 from datetime import datetime
-import json
+from zoneinfo import ZoneInfo
 
 from src.api.kakeibo.receipt.new_receipt_registration.newReceiptRegistration import NewReceiptRegistration
 from src.common.api_utils import now_ymd_hms
+from src.common.const.datetime import TIME_ZONE_JST
 from src.common.functions.response import response
 from src.common.base import BaseRestApi
 
@@ -155,7 +156,8 @@ class RecurringExpenseBase(BaseRestApi):
         Returns:
             Any: 処理結果。
         """
-        today = datetime.now()
+        # 2026-12-03 Codex: 日本時間で締め、レシート登録と実行月の更新を同じ接続で行う。
+        today = datetime.now(ZoneInfo(TIME_ZONE_JST))
         current_month = today.strftime("%Y-%m")
         rows = self.database.select(
             self.database.read_sql("SELECT_RECURRING_EXPENSE_02", location=__file__),
@@ -208,14 +210,8 @@ class RecurringExpenseBase(BaseRestApi):
                 "totalPrice": amount,
             }],
         }
-        api = NewReceiptRegistration()
-        result = api.call(body={"receiptInfo": receipt_info}, headers={"x-kakeibo-user-id": user_id}, validate_b=False)
-        body = result.get("body") or {}
-        if isinstance(body, str):
-            body = json.loads(body)
-        if int(result.get("statusCode") or 500) >= 400:
-            raise ValueError(body.get("errorMessage") or "定期出費の出費明細登録に失敗しました。")
-        return body.get("receiptId")
+        result = NewReceiptRegistration(database=self.database).register_receipt(receipt_info, user_id)
+        return result["body"]["receiptId"]
 
     def mark_run(self, rule_id, month, user_id):
         """

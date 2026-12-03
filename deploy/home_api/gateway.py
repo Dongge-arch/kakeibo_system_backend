@@ -54,7 +54,7 @@ LOCAL_AI_HANDLERS = frozenset({
     "ai_receipt_analyze", "ai_receipt_usage", "ai_receipt_history", "ai_receipt_history_detail",
     "ai_receipt_history_final",
 })
-LOCAL_HOUSEHOLD_HANDLERS = frozenset({"childcare", "meal"})
+LOCAL_HOUSEHOLD_HANDLERS = frozenset({"childcare", "meal", "recurring_expenses_run_due"})
 LOCAL_HOUSEHOLD_PROXY_PATHS = {
     "childcare": {"/childcare/{proxy+}"},
     "meal": {"/meal/{proxy+}", "/kitchen/{proxy+}"},
