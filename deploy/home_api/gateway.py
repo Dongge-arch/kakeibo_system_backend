@@ -54,6 +54,12 @@ LOCAL_AI_HANDLERS = frozenset({
     "ai_receipt_analyze", "ai_receipt_usage", "ai_receipt_history", "ai_receipt_history_detail",
     "ai_receipt_history_final",
 })
+LOCAL_HOUSEHOLD_HANDLERS = frozenset({"childcare", "meal"})
+LOCAL_HOUSEHOLD_PROXY_PATHS = {
+    "childcare": {"/childcare/{proxy+}"},
+    "meal": {"/meal/{proxy+}", "/kitchen/{proxy+}"},
+}
+LOCAL_HOUSEHOLD_METHODS = ("GET", "POST", "PUT", "DELETE")
 LOGGER = logging.getLogger(__name__)
 
 
@@ -73,13 +79,19 @@ def pilot_routes(template=TEMPLATE, enabled=PILOT_HANDLERS):
                 continue
             settings = event["Properties"]
             method, path = settings["Method"], settings["Path"]
+            methods = (method,)
             if module == "ai_receipt_analyze" and path == "/ai/receipt/v2/{proxy+}":
                 path = "/ai/receipt/v2/{proxy:path}"
-            if (method not in HTTP_METHODS
-                    or not re.fullmatch(r"/[A-Za-z0-9_/{}/:-]+", path)
-                    or (method, path) in routes):
-                raise ValueError("Invalid or duplicate HTTP route in the SAM template")
-            routes[method, path] = module
+            # 2026-12-03 Codex: 育児・献立の ANY は業務で使う四つのメソッドだけに展開する。
+            elif method == "ANY" and path in LOCAL_HOUSEHOLD_PROXY_PATHS.get(module, ()):
+                path = path.removesuffix("{proxy+}") + "{proxy:path}"
+                methods = LOCAL_HOUSEHOLD_METHODS
+            for verb in methods:
+                if (verb not in HTTP_METHODS
+                        or not re.fullmatch(r"/[A-Za-z0-9_/{}/:-]+", path)
+                        or (verb, path) in routes):
+                    raise ValueError("Invalid or duplicate HTTP route in the SAM template")
+                routes[verb, path] = module
     if set(routes.values()) != enabled:
         raise ValueError("Missing pilot handler in the SAM template")
     return routes
@@ -197,6 +209,8 @@ def create_app():
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     working_slots = asyncio.Semaphore(2 if public_dir else 6)
     enabled = PILOT_HANDLERS
+    if not snapshot and not preview and os.environ.get("KAKEIBO_HOME_API_HOUSEHOLD") == "true":
+        enabled |= LOCAL_HOUSEHOLD_HANDLERS
     if not snapshot and os.environ.get("KAKEIBO_RECEIPT_IMAGE_DIR"):
         from deploy.home_api.receipt_images import mount_receipt_images
         from src.api.kakeibo.receipt.ai_receipt.localReceiptImages import LocalReceiptImages

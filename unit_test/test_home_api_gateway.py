@@ -42,6 +42,16 @@ def test_pilot_routes_share_sam_paths_and_exclude_side_effect_services():
     assert ("POST", "/recurring-expenses/run-due") not in routes
 
 
+def test_local_household_proxies_preserve_aliases_without_arbitrary_methods():
+    routes = gateway.pilot_routes(enabled=gateway.LOCAL_HOUSEHOLD_HANDLERS)
+    assert len(routes) == 12
+    for prefix, handler in (("meal", "meal"), ("kitchen", "meal"), ("childcare", "childcare")):
+        assert {method for method, path in routes if path == f"/{prefix}/{{proxy:path}}"} == {
+            "GET", "POST", "PUT", "DELETE",
+        }
+        assert routes["GET", f"/{prefix}/{{proxy:path}}"] == handler
+
+
 @pytest.mark.parametrize("dsn", [
     "", "postgresql://user@db.example.invalid/kakeibo",
     "host=/tmp/kakeibo hostaddr=::1 dbname=kakeibo_home_api_staging user=kakeibo_home_api",
@@ -147,6 +157,7 @@ def test_lan_preview_host_and_test_account_only(monkeypatch, staging_env, tmp_pa
 def test_snapshot_exposes_only_read_routes(monkeypatch, staging_env):
     database = "kakeibo_neon_20261203_063251"
     monkeypatch.setenv("KAKEIBO_HOME_API_SNAPSHOT_DB", database)
+    monkeypatch.setenv("KAKEIBO_HOME_API_HOUSEHOLD", "true")
     monkeypatch.setenv("KAKEIBO_DATABASE_URL",
                        f"host=/tmp/kakeibo dbname={database} user=kakeibo_home_api_snapshot")
     monkeypatch.setattr(gateway, "import_module", lambda name: SimpleNamespace(
@@ -157,6 +168,7 @@ def test_snapshot_exposes_only_read_routes(monkeypatch, staging_env):
     assert client.post("/receipt/receiptReference", headers=headers, json={}).status_code == 200
     assert client.post("/receipt/newReceiptRegistration", headers=headers, json={}).status_code == 404
     assert client.post("/user/register", headers=headers, json={}).status_code == 404
+    assert client.get("/childcare/families", headers=headers).status_code == 404
     assert client.post("/budget/budgets", headers=headers, json={}).status_code == 405
 
 
