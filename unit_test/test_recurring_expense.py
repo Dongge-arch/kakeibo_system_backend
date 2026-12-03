@@ -4,10 +4,11 @@ from datetime import datetime
 from unittest.mock import Mock
 
 from src.api.kakeibo.receipt.recurring_expense import recurringExpenseBase
+from src.api.kakeibo.receipt.recurring_expense.run_due.recurringExpenseRunDue import RecurringExpenseRunDue
 
 
 def test_recurring_receipt_uses_shared_database_and_fallback_category(monkeypatch):
-    api = object.__new__(recurringExpenseBase.RecurringExpenseBase)
+    api = object.__new__(RecurringExpenseRunDue)
     api.database = object()
     factory = Mock()
     factory.return_value.register_receipt.return_value = {"body": {"receiptId": "fixture"}}
