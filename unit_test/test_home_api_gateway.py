@@ -53,6 +53,22 @@ def test_local_household_proxies_preserve_aliases_without_arbitrary_methods():
         assert routes["GET", f"/{prefix}/{{proxy:path}}"] == handler
 
 
+def test_local_receipt_export_requires_verified_login(monkeypatch, staging_env):
+    from src.common.auth_token import issue_token
+
+    monkeypatch.setenv("KAKEIBO_HOME_API_HOUSEHOLD", "true")
+    monkeypatch.setattr(gateway, "import_module", lambda name: SimpleNamespace(
+        lambda_handler=lambda event, context: {"statusCode": 200, "body": {"ok": True}},
+    ))
+    client = TestClient(gateway.create_app())
+    route = "/export/receipt/file"
+    headers = {"x-api-key": API_KEY}
+    assert client.post(route, headers=headers, json={}).status_code == 401
+    token = issue_token({"userId": "fixture-user", "username": "fixture@example.invalid"})
+    response = client.post(route, headers={**headers, "Authorization": "Bearer " + token}, json={})
+    assert response.status_code == 200
+
+
 @pytest.mark.parametrize("dsn", [
     "", "postgresql://user@db.example.invalid/kakeibo",
     "host=/tmp/kakeibo hostaddr=::1 dbname=kakeibo_home_api_staging user=kakeibo_home_api",

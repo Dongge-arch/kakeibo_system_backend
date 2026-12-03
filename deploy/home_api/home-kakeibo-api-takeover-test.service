@@ -10,6 +10,7 @@ EnvironmentFile=%h/.local/state/home-kakeibo-api-staging/app.env
 EnvironmentFile=%h/.local/state/home-kakeibo-api-staging/takeover-test.env
 Environment=KAKEIBO_APPLICATION_CONFIG=%h/.local/share/home-kakeibo-api-staging/takeover-current/deploy/home_api/application.staging.yaml
 Environment=KAKEIBO_HOME_API_HOUSEHOLD=true
+Environment=KAKEIBO_SUPPLIER_LOGO_DIR=%h/.local/state/home-kakeibo-api-staging/takeover-test-logos
 Environment=AWS_EC2_METADATA_DISABLED=true
 Environment=AWS_SHARED_CREDENTIALS_FILE=/dev/null
 Environment=AWS_CONFIG_FILE=/dev/null

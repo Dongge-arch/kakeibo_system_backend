@@ -60,6 +60,7 @@ LOCAL_HOUSEHOLD_PROXY_PATHS = {
     "meal": {"/meal/{proxy+}", "/kitchen/{proxy+}"},
 }
 LOCAL_HOUSEHOLD_METHODS = ("GET", "POST", "PUT", "DELETE")
+LOCAL_STORE_HANDLERS = frozenset({"supplier_by_invoice", "invoice_list", "invoice_update", "invoice_delete"})
 LOGGER = logging.getLogger(__name__)
 
 
@@ -168,10 +169,16 @@ def _call_handler(handler, event, request_id):
         return handler(event, SimpleNamespace(aws_request_id=request_id))
 
 
-def _endpoint(handler, api_key, preview, working_slots):
+def _endpoint(handler, api_key, preview, working_slots, requires_export_token=False):
     async def invoke(request: Request):
         if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), api_key):
             return _json_error(403, "アクセスが許可されていません。")
+        if requires_export_token:
+            from src.common.auth_token import verify_token
+
+            authorization = request.headers.get("authorization", "")
+            if not authorization.lower().startswith("bearer ") or not verify_token(authorization[7:]).get("userId"):
+                return _json_error(401, "ログインしてください。")
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > MAX_BODY_BYTES:
@@ -210,7 +217,10 @@ def create_app():
     working_slots = asyncio.Semaphore(2 if public_dir else 6)
     enabled = PILOT_HANDLERS
     if not snapshot and not preview and os.environ.get("KAKEIBO_HOME_API_HOUSEHOLD") == "true":
-        enabled |= LOCAL_HOUSEHOLD_HANDLERS
+        enabled |= LOCAL_HOUSEHOLD_HANDLERS | {"receipt_export"}
+    if not snapshot and not preview and os.environ.get("KAKEIBO_SUPPLIER_LOGO_DIR"):
+        _mount_supplier_logos(app)
+        enabled |= LOCAL_STORE_HANDLERS
     if not snapshot and os.environ.get("KAKEIBO_RECEIPT_IMAGE_DIR"):
         from deploy.home_api.receipt_images import mount_receipt_images
         from src.api.kakeibo.receipt.ai_receipt.localReceiptImages import LocalReceiptImages
@@ -241,12 +251,31 @@ def create_app():
         if snapshot and module not in SNAPSHOT_HANDLERS:
             continue
         handler = import_module(f"lambda_api.{module}.lambda_handler").lambda_handler
-        app.add_api_route(path, _endpoint(handler, api_key, preview is not None, working_slots), methods=[method])
+        app.add_api_route(path, _endpoint(handler, api_key, preview is not None, working_slots,
+                                         requires_export_token=module == "receipt_export"), methods=[method])
     if preview:
         _mount_preview(app, preview, api_key)
     if public_dir:
         _mount_public_snapshot(app, Path(public_dir), api_key)
     return app
+
+
+def _mount_supplier_logos(app):
+    from PIL.Image import DecompressionBombError
+    from src.api.kakeibo.receipt.localSupplierLogos import LocalSupplierLogos
+
+    storage = LocalSupplierLogos.configured()
+
+    @app.get("/supplier-logos/{invoice}")
+    def supplier_logo(invoice: str, expires: int = 0, signature: str = ""):
+        if not storage.accepts(invoice, expires, signature):
+            return _json_error(404, "画像が見つかりません。")
+        try:
+            data, media_type = storage.read(invoice)
+        except (OSError, ValueError, SyntaxError, DecompressionBombError):
+            return _json_error(404, "画像が見つかりません。")
+        return Response(data, media_type=media_type,
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
 def _mount_preview(app, directory, api_key):

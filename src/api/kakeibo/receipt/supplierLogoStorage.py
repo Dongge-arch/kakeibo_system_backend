@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Home Kakeibo System Contributors
 
-"""S3 storage for supplier logos keyed by invoice registration number."""
+"""インボイス登録番号にひも付く店舗画像の保存先を管理する。"""
 
 import base64
 import logging
@@ -12,6 +12,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
+from PIL.Image import DecompressionBombError
+
+from src.api.kakeibo.receipt.localSupplierLogos import LocalSupplierLogos
 from src.common.api_utils import normalize_invoice_number
 from src.common.config import APP_CONFIG
 
@@ -34,6 +37,7 @@ class SupplierLogoStorage:
             None: 戻り値なし。
         """
         storage_config = APP_CONFIG.get("storage") or {}
+        self.local = LocalSupplierLogos.configured()
         self.bucket = self._setting(
             "SUPPLIER_LOGO_S3_BUCKET",
             storage_config,
@@ -73,7 +77,7 @@ class SupplierLogoStorage:
         Returns:
             bool: 処理結果。
         """
-        return bool(self.bucket)
+        return bool(self.local or self.bucket)
 
     def _setting(self, env_name: str, config: dict, config_name: str, default):
         """
@@ -144,7 +148,7 @@ class SupplierLogoStorage:
         body, content_type = self._decode_image(image_value)
         if not body:
             raw_value = str(image_value or "").strip()
-            if raw_value.startswith(("http://", "https://")):
+            if raw_value.startswith(("http://", "https://", "/supplier-logos/")):
                 # 2026-06-28 Codex: 既存の署名付きURLは再アップロード対象外として扱う。
                 log.info(
                     "Skipped supplier logo upload for remote URL image for invoice %s.",
@@ -156,6 +160,13 @@ class SupplierLogoStorage:
                     invoice_number,
                 )
             return ""
+
+        if self.local:
+            try:
+                return self.local.write(key.removeprefix(f"{self.prefix}/"), body)
+            except (OSError, ValueError, SyntaxError, DecompressionBombError):
+                log.warning("Skipped invalid or unavailable local supplier logo")
+                return ""
 
         try:
             client = self._client()
@@ -208,6 +219,9 @@ class SupplierLogoStorage:
             invoice_number: self.key_for(invoice_number)
             for invoice_number in numbers
         }
+        if self.local:
+            return {invoice: self.local.url(key.removeprefix(f"{self.prefix}/"))
+                    for invoice, key in number_to_key.items()}
         keys = list(dict.fromkeys(key for key in number_to_key.values() if key))
         if not keys:
             return result
