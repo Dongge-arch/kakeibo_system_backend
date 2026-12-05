@@ -12,7 +12,6 @@ from deploy.home_api.linkage_store import JST, VERIFY_STATUSES
 from src.api.kakeibo.settings.auto_linkage.autoLinkageBase import (
     AutoInput_Suica, AutoInput_TransportIc, SUPPORTED_PLACES, TRANSPORT_IC_CONNECTIONS,
 )
-from src.api.kakeibo.settings.gmail_oauth.gmailOAuth import oauth_config
 from src.batch.kakeibo.auto_input_scheduler.autoInputScheduler import AutoInputScheduler
 from src.common.api_utils import parse_json_object
 
@@ -24,7 +23,9 @@ LOCAL_SERVICES = set(SCHEDULED) | TRANSPORT_IC_CONNECTIONS
 
 def runtime_available(service):
     if service == "GMAIL":
-        return bool(oauth_config(required=False))
+        return all(os.environ.get(name, "").strip() for name in (
+            "GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_OAUTH_REDIRECT_URI",
+        ))
     if service == "MERCARI_MARKET":
         return os.environ.get("KAKEIBO_HOME_LINKAGE_BROWSER") == "true"
     return service in LOCAL_SERVICES

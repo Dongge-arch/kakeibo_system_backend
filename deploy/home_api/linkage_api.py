@@ -28,6 +28,12 @@ class HomeLinkageApi(BaseRestApi):
         db = self.database.connector
         body = request_dict["body"]
         action, service = body["_homeAction"], body.get("_homeConnection")
+        if action == "gmail_start":
+            if not runtime_available("GMAIL"):
+                return error(503, "Home Server の Google OAuth 設定が必要です。")
+            from src.api.kakeibo.settings.gmail_oauth.gmailOAuth import GmailOAuthStart
+
+            return GmailOAuthStart().main(request_dict)
         if action == "places":
             return response(200, [local_place(row) for row in AutoLinkageReference().list_places(user)])
         if action == "place":

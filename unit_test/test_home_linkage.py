@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from deploy.home_api import gateway, linkage_store
-from deploy.home_api.linkage_runtime import open_sealed, summarize
+from deploy.home_api.linkage_runtime import open_sealed, runtime_available, summarize
 
 
 def jst(year, month, day, hour=0, minute=0):
@@ -61,3 +61,10 @@ def test_home_linkage_uses_existing_public_api_routes():
     assert routes["POST", "/auto-linkages/{connection_type}/run"] == "auto_linkage_run"
     assert routes["GET", "/auto-linkages"] == "auto_linkage_list"
     assert routes["GET", "/expense-sources"] == "expense_source_list"
+
+
+def test_unconfigured_oauth_does_not_affect_other_services(monkeypatch):
+    for key in ("GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_OAUTH_REDIRECT_URI"):
+        monkeypatch.delenv(key, raising=False)
+    assert not runtime_available("GMAIL")
+    assert runtime_available("BELC")

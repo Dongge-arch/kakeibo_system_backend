@@ -275,7 +275,8 @@ def create_app():
         if snapshot and module not in SNAPSHOT_HANDLERS:
             continue
         local_actions = {"auto_linkage_run": "run", "auto_linkage_list": "places", "auto_linkage_detail": "place",
-                         "auto_linkage_update": "credentials", "auto_linkage_delete": "delete"}
+                         "auto_linkage_update": "credentials", "auto_linkage_delete": "delete",
+                         "gmail_oauth_start": "gmail_start"}
         handler = (linkage_handler(local_actions[module]) if home_linkage and module in local_actions else
                    import_module(f"lambda_api.{module}.lambda_handler").lambda_handler)
         # 2026-12-05 Codex: OAuth の戻りはブラウザー遷移のため、Access と既存 state 検証を使う。
