@@ -37,18 +37,22 @@ def test_requires_valid_access_application_jwt(monkeypatch):
     assert not verifier.permits(jwt.encode(claims, "x" * 32, algorithm="HS256"))
 
 
-def test_public_host_protects_html_static_configuration_and_api(monkeypatch, tmp_path):
-    database = "kakeibo_neon_20261203_063251"
-    for name, value in {
-        "KAKEIBO_DATABASE_URL": f"host=/tmp/kakeibo dbname={database} user=kakeibo_home_api_snapshot",
-        "KAKEIBO_HOME_API_SNAPSHOT_DB": database,
+@pytest.mark.parametrize("production", [False, True])
+def test_public_host_protects_html_static_configuration_and_api(monkeypatch, tmp_path, production):
+    if production:
+        database, user = "kakeibo_home_production", "kakeibo_home_production"
+        mode = {"KAKEIBO_HOME_PRODUCTION_DIR": str(tmp_path)}
+    else:
+        database, user = "kakeibo_neon_20261203_063251", "kakeibo_home_api_snapshot"
+        mode = {"KAKEIBO_HOME_API_SNAPSHOT_DB": database, "KAKEIBO_PUBLIC_SNAPSHOT_DIR": str(tmp_path)}
+    for name, value in (mode | {
+        "KAKEIBO_DATABASE_URL": f"host=/tmp/kakeibo dbname={database} user={user}",
         "KAKEIBO_DATABASE_INITIALIZE": "false",
         "KAKEIBO_API_KEY": "x" * 64,
         "KAKEIBO_JWT_SECRET": "y" * 64,
-        "KAKEIBO_PUBLIC_SNAPSHOT_DIR": str(tmp_path),
         "KAKEIBO_CF_ACCESS_TEAM": TEAM,
         "KAKEIBO_CF_ACCESS_AUD": AUD,
-    }.items():
+    }).items():
         monkeypatch.setenv(name, value)
     (tmp_path / "index.html").write_text("<title>Snapshot</title>", encoding="utf-8")
     (tmp_path / "assets").mkdir()
@@ -64,8 +68,11 @@ def test_public_host_protects_html_static_configuration_and_api(monkeypatch, tmp
         assert blocked.status_code == 403 and "www-authenticate" not in blocked.headers
         granted = client.get(path, headers=authorized)
         assert granted.status_code == 200 and granted.headers["cache-control"] == "private, no-store"
-    assert '"readOnlySnapshot": true' in client.get("/config.js", headers=authorized).text
+    expected = 'false' if production else 'true'
+    assert f'"readOnlySnapshot": {expected}' in client.get("/config.js", headers=authorized).text
     assert client.get("/", headers=authorized | {"host": "other.example"}).status_code == 400
     assert client.post("/user/login", headers={"x-api-key": "x" * 64}, json={}).status_code == 403
     assert client.post("/user/login", headers=authorized | {"x-api-key": "x" * 64}, json={}).status_code == 200
-    assert client.post("/receipt/newReceiptRegistration", headers=authorized, json={}).status_code == 404
+    path = "/receipt/newReceiptRegistration"
+    assert client.post(path, headers={"x-api-key": "x" * 64}, json={}).status_code == 403
+    assert client.post(path, headers=authorized | {"x-api-key": "x" * 64}, json={}).status_code == (200 if production else 404)

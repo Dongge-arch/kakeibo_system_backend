@@ -81,6 +81,18 @@ def test_staging_refuses_non_pilot_database(monkeypatch, staging_env, dsn):
         gateway.create_app()
 
 
+def test_production_rejects_other_database_and_conflicting_mode(monkeypatch, staging_env, tmp_path):
+    monkeypatch.setenv("KAKEIBO_HOME_PRODUCTION_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="designated database"):
+        gateway._check_configuration()
+    monkeypatch.setenv("KAKEIBO_DATABASE_URL",
+                       "host=/tmp/kakeibo dbname=kakeibo_home_production user=kakeibo_home_production")
+    gateway._check_configuration()
+    monkeypatch.setenv("KAKEIBO_LAN_PREVIEW_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="cannot run together"):
+        gateway._check_configuration()
+
+
 def test_preserves_method_query_params_body_and_verified_header_boundary(client_with_events):
     client, events = client_with_events
     result = client.put(

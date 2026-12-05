@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Home Kakeibo System Contributors
 
-"""既存 Lambda API を Home Server の検証用 ASGI サービスで実行する。"""
+"""既存 Lambda API を Home Server の ASGI サービスで実行する。"""
 
 import asyncio
 import base64
@@ -106,12 +106,18 @@ def _check_configuration():
     # 本番 Neon や誤った DB への接続を起動前に拒否する。
     preview = os.environ.get("KAKEIBO_LAN_PREVIEW_DIR")
     snapshot = os.environ.get("KAKEIBO_HOME_API_SNAPSHOT_DB")
+    production = os.environ.get("KAKEIBO_HOME_PRODUCTION_DIR")
+    # 2026-12-05 Codex: 本番は専用 DB と既存 Access 配下の画面を組み合わせる。
+    if production and (preview or snapshot or os.environ.get("KAKEIBO_PUBLIC_SNAPSHOT_DIR")):
+        raise ValueError("Production, snapshot and LAN preview cannot run together")
     if snapshot and (preview or not re.fullmatch(r"kakeibo_neon_[0-9]{8}_[0-9]{6}", snapshot)):
         raise ValueError("Snapshot API requires a private migrated database without LAN preview")
     if snapshot:
         expected = (snapshot, "kakeibo_home_api_snapshot")
     elif preview:
         expected = ("kakeibo_home_api_preview", "kakeibo_home_api_preview")
+    elif production:
+        expected = ("kakeibo_home_production", "kakeibo_home_production")
     else:
         expected = ("kakeibo_home_api_staging", "kakeibo_home_api",)
     if (not config.get("host", "").startswith("/") or config.get("hostaddr")
@@ -119,7 +125,7 @@ def _check_configuration():
             or "service" in config or (config.get("dbname"), config.get("user")) != expected
             or os.environ.get("KAKEIBO_DATABASE_INITIALIZE") != "false"
             or len(api_key) < 32 or len(signing_key) < 32 or api_key == signing_key):
-        raise ValueError("Home API requires its private staging database and distinct credentials")
+        raise ValueError("Home API requires its private staging database or designated database and distinct credentials")
     return dsn, api_key.encode(), Path(preview) if preview else None, snapshot
 
 
@@ -208,10 +214,12 @@ def _endpoint(handler, api_key, preview, working_slots, requires_export_token=Fa
 
 
 def create_app():
-    """接続とルートを確認し、プレビュー用の API を作成する。"""
+    """接続先と公開モードを検証して API を作成する。"""
     dsn, api_key, preview, snapshot = _check_configuration()
-    public_dir = os.environ.get("KAKEIBO_PUBLIC_SNAPSHOT_DIR")
-    if public_dir and not snapshot:
+    production = os.environ.get("KAKEIBO_HOME_PRODUCTION_DIR")
+    snapshot_dir = os.environ.get("KAKEIBO_PUBLIC_SNAPSHOT_DIR")
+    public_dir = production or snapshot_dir
+    if snapshot_dir and not snapshot:
         raise ValueError("The public Cloudflare route requires a read-only snapshot")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     working_slots = asyncio.Semaphore(2 if public_dir else 6)
@@ -235,14 +243,16 @@ def create_app():
                 ready = conn.execute(
                     "SELECT to_regclass('kakeibo.receipt_info') IS NOT NULL "
                     "AND to_regclass('kakeibo.user_info') IS NOT NULL "
-                    "AND (NOT %s OR current_setting('transaction_read_only') = 'on')",
-                    (bool(snapshot),),
+                    "AND (NOT %s OR current_setting('transaction_read_only') = 'on') "
+                    "AND (NOT %s OR (current_setting('transaction_read_only') = 'off' "
+                    "AND has_table_privilege(to_regclass('kakeibo.receipt_info'), 'INSERT')))",
+                    (bool(snapshot), bool(production)),
                 ).fetchone()[0]
         except psycopg.Error:
             ready = False
         if not ready:
-            return _json_error(503, "検証用データベースに接続できません。")
-        mode = "snapshot-readonly" if snapshot else "preview" if preview else "staging"
+            return _json_error(503, "データベースに接続できません。")
+        mode = "production" if production else "snapshot-readonly" if snapshot else "preview" if preview else "staging"
         return JSONResponse({"ok": True, "mode": mode},
                             headers={"Cache-Control": "no-store"})
 
@@ -256,7 +266,7 @@ def create_app():
     if preview:
         _mount_preview(app, preview, api_key)
     if public_dir:
-        _mount_public_snapshot(app, Path(public_dir), api_key)
+        _mount_public_web(app, Path(public_dir), api_key, read_only=bool(snapshot))
     return app
 
 
@@ -305,7 +315,7 @@ def _mount_preview(app, directory, api_key):
                         headers={"Cache-Control": "no-store"})
 
 
-def _mount_public_snapshot(app, directory, api_key):
+def _mount_public_web(app, directory, api_key, read_only):
     from deploy.home_api.cloudflare_access import AccessVerifier
 
     # 2026-12-03 Codex: Tunnel 内でも Access の署名と対象アプリを照合する。
@@ -313,7 +323,7 @@ def _mount_public_snapshot(app, directory, api_key):
                               os.environ.get("KAKEIBO_CF_ACCESS_AUD", ""))
     index = directory / "index.html"
     if not index.is_file():
-        raise ValueError("The snapshot frontend is missing")
+        raise ValueError("The Home Server frontend is missing")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[PUBLIC_SNAPSHOT_HOST])
 
     @app.middleware("http")
@@ -325,14 +335,14 @@ def _mount_public_snapshot(app, directory, api_key):
         response.headers["Cache-Control"] = "private, no-store"
         return response
 
-    app.mount("/assets", StaticFiles(directory=directory / "assets"), name="snapshot-assets")
+    app.mount("/assets", StaticFiles(directory=directory / "assets"), name="home-assets")
 
     @app.get("/")
-    def snapshot_index():
+    def public_index():
         return FileResponse(index)
 
     @app.get("/config.js")
-    def snapshot_config():
+    def public_config():
         config = json.dumps({"apiBaseUrl": f"https://{PUBLIC_SNAPSHOT_HOST}",
-                             "apiKey": api_key.decode(), "readOnlySnapshot": True})
+                             "apiKey": api_key.decode(), "readOnlySnapshot": read_only})
         return Response(f"window.__KAKEIBO_CONFIG__ = {config};\n", media_type="text/javascript")

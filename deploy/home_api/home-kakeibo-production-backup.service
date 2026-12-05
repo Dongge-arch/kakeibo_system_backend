@@ -1,0 +1,10 @@
+[Unit]
+Description=Encrypted backup of the Home Kakeibo production database and images
+After=home-kakeibo-neon-migration-db.service
+Requires=home-kakeibo-neon-migration-db.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/.local/share/home-kakeibo-production/current/deploy/home_api/backup_production.sh
+NoNewPrivileges=true
+UMask=0077
