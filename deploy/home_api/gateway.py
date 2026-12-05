@@ -61,6 +61,11 @@ LOCAL_HOUSEHOLD_PROXY_PATHS = {
 }
 LOCAL_HOUSEHOLD_METHODS = ("GET", "POST", "PUT", "DELETE")
 LOCAL_STORE_HANDLERS = frozenset({"supplier_by_invoice", "invoice_list", "invoice_update", "invoice_delete"})
+LOCAL_LINKAGE_HANDLERS = frozenset({
+    "auto_linkage_list", "auto_linkage_detail", "auto_linkage_update", "auto_linkage_delete",
+    "auto_linkage_login", "auto_linkage_run", "expense_source_list", "expense_source_update",
+    "gmail_oauth_start", "gmail_oauth_callback",
+})
 LOGGER = logging.getLogger(__name__)
 
 
@@ -175,9 +180,9 @@ def _call_handler(handler, event, request_id):
         return handler(event, SimpleNamespace(aws_request_id=request_id))
 
 
-def _endpoint(handler, api_key, preview, working_slots, requires_export_token=False):
+def _endpoint(handler, api_key, preview, working_slots, requires_export_token=False, requires_api_key=True):
     async def invoke(request: Request):
-        if not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), api_key):
+        if requires_api_key and not hmac.compare_digest(request.headers.get("x-api-key", "").encode(), api_key):
             return _json_error(403, "アクセスが許可されていません。")
         if requires_export_token:
             from src.common.auth_token import verify_token
@@ -224,6 +229,15 @@ def create_app():
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     working_slots = asyncio.Semaphore(2 if public_dir else 6)
     enabled = PILOT_HANDLERS
+    home_linkage = bool(not snapshot and not preview and os.environ.get("KAKEIBO_HOME_LINKAGE") == "true")
+    if home_linkage:
+        from deploy.home_api.linkage_api import linkage_handler
+
+        enabled |= LOCAL_LINKAGE_HANDLERS
+        app.add_api_route("/auto-linkage-schedules", _endpoint(linkage_handler("list"), api_key, False, working_slots),
+                          methods=["GET"])
+        app.add_api_route("/auto-linkage-schedules/{connection_type}",
+                          _endpoint(linkage_handler("save"), api_key, False, working_slots), methods=["PUT"])
     if not snapshot and not preview and os.environ.get("KAKEIBO_HOME_API_HOUSEHOLD") == "true":
         enabled |= LOCAL_HOUSEHOLD_HANDLERS | {"receipt_export"}
     if not snapshot and not preview and os.environ.get("KAKEIBO_SUPPLIER_LOGO_DIR"):
@@ -260,9 +274,14 @@ def create_app():
         # 2026-12-03 Codex: 読み取り専用の復元 DB に書き込みルートを登録しない。
         if snapshot and module not in SNAPSHOT_HANDLERS:
             continue
-        handler = import_module(f"lambda_api.{module}.lambda_handler").lambda_handler
+        local_actions = {"auto_linkage_run": "run", "auto_linkage_list": "places", "auto_linkage_detail": "place",
+                         "auto_linkage_update": "credentials", "auto_linkage_delete": "delete"}
+        handler = (linkage_handler(local_actions[module]) if home_linkage and module in local_actions else
+                   import_module(f"lambda_api.{module}.lambda_handler").lambda_handler)
+        # 2026-12-05 Codex: OAuth の戻りはブラウザー遷移のため、Access と既存 state 検証を使う。
         app.add_api_route(path, _endpoint(handler, api_key, preview is not None, working_slots,
-                                         requires_export_token=module == "receipt_export"), methods=[method])
+                                         requires_export_token=module == "receipt_export",
+                                         requires_api_key=module != "gmail_oauth_callback"), methods=[method])
     if preview:
         _mount_preview(app, preview, api_key)
     if public_dir:
@@ -344,5 +363,6 @@ def _mount_public_web(app, directory, api_key, read_only):
     @app.get("/config.js")
     def public_config():
         config = json.dumps({"apiBaseUrl": f"https://{PUBLIC_SNAPSHOT_HOST}",
-                             "apiKey": api_key.decode(), "readOnlySnapshot": read_only})
+                             "apiKey": api_key.decode(), "readOnlySnapshot": read_only,
+                             "homeLinkageSchedules": not read_only and os.environ.get("KAKEIBO_HOME_LINKAGE") == "true"})
         return Response(f"window.__KAKEIBO_CONFIG__ = {config};\n", media_type="text/javascript")
