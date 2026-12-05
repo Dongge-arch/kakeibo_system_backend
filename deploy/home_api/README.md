@@ -1,6 +1,17 @@
-# Home Server の AWS 互換 API（検証用）
+# Home Server の家計簿 API
 
-2026-12-03／作成：Codex
+2026-12-05／更新：Codex
+
+## Home Server 本番
+
+- 公開 URL は `https://kakeibo.donghomesys.dpdns.org/`。既存 Tunnel と Cloudflare Access を使い、回環ポート 18740 の `home-kakeibo-production.service` が React と API を提供する。オリジンでも Access の署名を検証する。
+- `KAKEIBO_HOME_PRODUCTION_DIR` を設定した本番モードは、Unix socket 経由の `kakeibo_home_production` DB と同名ロールだけを許可する。環境設定は `~/.local/state/home-kakeibo-production/production.env`（0600）。接続先を AWS または Neon に変更しない。
+- 本番バックエンドは `~/.local/share/home-kakeibo-production/current`、React は同階層の `frontend` でバージョンを指定する。検証 API と公開スナップショットの設定は分離する。
+- AI 原画像はローカルディスク、解析ジョブは PostgreSQL に保存し、`home-kakeibo-production-worker.service` を使う。Gmail 等の外部連携や旧 Armbian バッチは本番 DB に切り替えていない。
+- `home-kakeibo-production-backup.timer` は日本時間 04:30 に DB・原画像・店舗画像を NAS へ暗号化保存する。起動確認時は `systemctl --user start home-kakeibo-production-backup.service` とユニットの `Result` を確認する。復旧鍵は NAS に同梱しない。
+- 公開側を切り戻す場合は本番 Web とワーカーを停止・無効化し、`home-kakeibo-public-snapshot.service` を再度有効化・起動する。本番 DB を削除・再初期化せず、発生した新規書込みを保持する。
+
+## 検証用 API
 
 - SAM の `template.yaml` にある HTTP メソッドとパスを読み取り、`gateway.PILOT_HANDLERS` 内の Lambda ハンドラーを実行する。SQL や業務ルールは複製しない。
 - 配備先は `127.0.0.1:18746`。公開 Tunnel や CloudFront へはつながない。AWS 側の接続先とスケジュールも維持する。
