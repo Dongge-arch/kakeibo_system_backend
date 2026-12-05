@@ -7,9 +7,16 @@
 - 公開 URL は `https://kakeibo.donghomesys.dpdns.org/`。既存 Tunnel と Cloudflare Access を使い、回環ポート 18740 の `home-kakeibo-production.service` が React と API を提供する。オリジンでも Access の署名を検証する。
 - `KAKEIBO_HOME_PRODUCTION_DIR` を設定した本番モードは、Unix socket 経由の `kakeibo_home_production` DB と同名ロールだけを許可する。環境設定は `~/.local/state/home-kakeibo-production/production.env`（0600）。接続先を AWS または Neon に変更しない。
 - 本番バックエンドは `~/.local/share/home-kakeibo-production/current`、React は同階層の `frontend` でバージョンを指定する。検証 API と公開スナップショットの設定は分離する。
-- AI 原画像はローカルディスク、解析ジョブは PostgreSQL に保存し、`home-kakeibo-production-worker.service` を使う。Gmail 等の外部連携や旧 Armbian バッチは本番 DB に切り替えていない。
+- AI 原画像はローカルディスク、解析ジョブは PostgreSQL に保存し、`home-kakeibo-production-worker.service` を使う。
 - `home-kakeibo-production-backup.timer` は日本時間 04:30 に DB・原画像・店舗画像を NAS へ暗号化保存する。起動確認時は `systemctl --user start home-kakeibo-production-backup.service` とユニットの `Result` を確認する。復旧鍵は NAS に同梱しない。
-- 公開側を切り戻す場合は本番 Web とワーカーを停止・無効化し、`home-kakeibo-public-snapshot.service` を再度有効化・起動する。本番 DB を削除・再初期化せず、発生した新規書込みを保持する。
+- 公開側を切り戻す場合は本番 Web とワーカー（AI・自動連携）を停止・無効化し、`home-kakeibo-public-snapshot.service` を再度有効化・起動する。本番 DB を削除・再初期化せず、発生した新規書込みを保持する。
+
+## 出費自動連携（2026-12-05 Codex）
+
+- 「出費自動連携」→「自動取り込み設定」で連携先ごとの有効／無効、毎日・毎週（曜日）・毎月（日付）、実行時刻を保存する。時刻は日本時間。存在しない日付は月末に実行する。アプリ全体の自動連携設定が停止中、またはログイン情報が未設定の連携先は実行しない。
+- 初期値は全て OFF。旧バッチの時刻や待機ジョブを引き継がない。手動実行と予約でキューを共有し、同じ利用者・連携先の同時実行を防止する。認証待ちは画面の確認コード入力で再開する。連携先の認証方式により無人で完了できない場合がある。
+- 本番の Unix socket 接続で `home_linkage.sql` を適用し、`KAKEIBO_HOME_LINKAGE=true` を設定する。同じ配布物を参照する `home-kakeibo-production-linkage.service` を `systemctl --user enable --now` で起動する。メルカリのブラウザー連携には対応する Playwright と Chromium および `KAKEIBO_HOME_LINKAGE_BROWSER=true` が必要。Gmail の OAuth 設定が未登録の環境では Gmail を利用できない。
+- 配備前に本番の暗号化バックアップを取得し、旧 `current` と `frontend` のリンク、環境ファイル、crontab を別々に退避する。新ユニットの稼働確認後に旧スタンドアロンバッチの 2 本の cron だけを停止する。アプリの切戻し時は新ユニットを止めて前のリンクと環境設定を復元する。旧 cron は接続先を再確認せずに戻さない。新規テーブルの内容を削除しない。
 
 ## 検証用 API
 
