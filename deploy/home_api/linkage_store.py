@@ -55,9 +55,11 @@ def enqueue(db, user_id, service, scheduled):
 
 
 def expire_jobs(db):
+    # 2026-12-05 Codex: 認証内容を破棄しても、再実行できるように期限切れの理由を残す。
     db.execute(
-        """UPDATE kakeibo.home_linkage_job SET status='FAILED', payload='{}', result='{}', updated_at=now()
+        """UPDATE kakeibo.home_linkage_job SET status='FAILED', payload='{}', result=%s, updated_at=now()
            WHERE status IN ('QUEUED','AUTH_REQUIRED') AND expires_at <= now()""",
+        (Jsonb({"message": "確認コードの有効期限が切れました。取り込みを再実行してください。"}),),
     )
 
 
@@ -68,6 +70,8 @@ def public_job(row):
     job = {"jobId": row["id"], "updatedAt": row["updated_at"].isoformat()}
     if status in {"QUEUED", "RUNNING"}:
         return {**job, "ok": True, "status": "SERVER_QUEUED", "message": "家計簿で取り込みを処理中です。"}
+    if status == "CANCELLED":
+        return {**job, "ok": False, "status": status, "message": "取り込みは実行されませんでした。"}
     if status == "AUTH_REQUIRED" and row["expires_at"] and row["expires_at"] <= datetime.now(JST):
         return {**job, "ok": False, "status": "FAILED", "message": "確認コードの有効期限が切れました。"}
     return {**job, "ok": status in {"COMPLETED", "AUTH_REQUIRED"}, "status": status,

@@ -56,6 +56,18 @@ def test_provider_cookies_are_encrypted_and_not_returned(monkeypatch):
     assert exposed["status"] == "OTP_REQUIRED" and "_resume" not in exposed
 
 
+def test_expired_and_cancelled_jobs_show_reason_without_auth_data():
+    db = Mock()
+    linkage_store.expire_jobs(db)
+    query, arguments = db.execute.call_args.args
+    assert "payload='{}'" in query
+    assert "有効期限" in arguments[0].obj["message"]
+    exposed = linkage_store.public_job({
+        "id": 42, "status": "CANCELLED", "updated_at": jst(2026, 12, 5),
+    })
+    assert exposed["ok"] is False and exposed["message"]
+
+
 def test_home_linkage_uses_existing_public_api_routes():
     routes = gateway.pilot_routes(enabled=gateway.LOCAL_LINKAGE_HANDLERS)
     assert routes["POST", "/auto-linkages/{connection_type}/run"] == "auto_linkage_run"
